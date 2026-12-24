@@ -53,9 +53,13 @@ Write `#{id} AS id` with a space and put the whole path inside the braces, as in
 
 Use `CAST(#{id} AS INTEGER)` for portable casts. When SQLite is a possible target, including in `auto`, the compiler rejects `#{id}::int` and `#{id}(arg)`. SQLite reads the suffix as part of the parameter name and can write `NULL` even when the update reports success.
 
+This check also applies when a `raw` substitution supplies the suffix at runtime. In automatic mode a client without a declared dialect, including an HTTP gateway, follows the SQLite rule. Select a fixed dialect only when it matches the remote database.
+
 Mapper SQL rejects positional markers such as `?` and `?1`. Declare inputs with `#{name}`. For PostgreSQL casts such as `#{id}::int` and JSON operators select `--dialect pg`. Double a question mark in an operator for PDO, as in `payload ?? #{key}`. Question marks in strings and comments remain literal.
 
 Use `textSubstitution="identifier"` for a name like `u.email`, a list of names, a projection like `u.email AS address, id` or a sort like `created_at DESC NULLS LAST, id`. Pass a string or a flat array of strings or `Stringable` values. The combined list must be nonempty and at most 8192 bytes. Each name segment starts with an ASCII letter or underscore and continues with letters, digits or underscores. The validator rejects SQL operators and clause keywords, function calls, quoted names, literals and wildcards. Keep expressions such as `lower(email)` in the SQL template or a `<choose>` branch.
+
+Bare values such as `USER`, `CURRENT_ROLE` and `UTC_TIMESTAMP` are invalid. A qualified column such as `u.user` is valid. When substitutions touch each other or literal name characters, the mapper also checks the resulting word before executing SQL.
 
 Map external choices to application-defined fragments before passing them to the mapper. For example, `SqlIdentifiers::identifierFromAllowlist($sort, ['recent' => 'created_at DESC, id', 'name' => 'name, id'])` accepts only those two keys. In `Archetype\Sql\SqlIdentifiers`, `identifier()` checks one name, `identifierList()` checks names without modifiers, `selectList()` permits `AS` and `orderBy()` permits sort directions and null placement. Criteria, projection and keyset pagination `column` attributes require a single name. Only `<count name="total" column="*"/>` permits the wildcard for `COUNT(*)`. A syntactically valid name still needs application permission.
 
@@ -206,10 +210,12 @@ For `insert`, `update` and `delete`, `writeParam` names the object argument. Wit
 | Input | Rule before SQL |
 |---|---|
 | Explicit `writeMap.propertyMap` | The two maps must name the same type. An array or an unrelated object fails the generated type check, even if a condition skips every field. |
-| Object without an explicit property map | The first `propertyMap` for the declared class applies. For a free argument or a loop item the mapper uses the actual class. |
+| Object without an explicit property map | Use the declared class when known, otherwise the actual class, including for `foreach` and bulk items. The first map for that type wins. Otherwise use the most specific mapped parent class or interface. |
 | Free array in a method without an interface, a `foreach` item or a bulk item | The key must exist. Its value, including `null`, passes through unchanged. To require a conversion, pass the mapped object. |
 | Missing member | The compiler reports a missing property on a known class. Dynamic access checks the instance before binding. |
 | Nullable object parameter in an interface | A null object supplies SQL `NULL` without reading a member. A present object with a null member still runs the field conversion. |
+
+If two inherited maps apply and neither type is more specific, declare a map for the concrete class. The compiler reports ambiguity for a known class. Dynamic inputs fail before SQL.
 
 On an input field, `converter` calls `to()`. A `secret="true"` field uses its converter or the mapper's `secretConverter`. A `cast` also receives `null`, so `strict:int` rejects a null member. On a result field SQL `NULL` skips conversion. Non-null results prefer `from()` and fall back to `to()`. Define rules in both directions when you need both.
 
@@ -232,6 +238,8 @@ For dynamic SQL or a text substitution, the compiler combines the fixed conditio
 Pass a comment-free predicate to `SqlPolicyScope`. A scope can run on any connection, so `--note` and `#` outside quoted text count as possible comments. For `textSubstitution="raw"`, use trusted SQL only. Set `ProviderCapabilities::$dialect` on custom clients or compile for a fixed target. If the dialect is unknown and providers disagree on where a quote or comment ends, the generated method stops before sending a query that needs a filter.
 
 A provider can return `new SqlPolicyScope('region_id = :region', [':region' => 3])`. The scope strips one optional leading colon and checks [binding names](runtime.md#pdo-settings-and-bindings). A predicate may refer to a value the method already binds. Omit that key from the scope. Supplying `orgId` or `:orgId` would conflict with the tenant input, even if one value were `null`. The key `::orgId` is invalid. Embedded queries have their own bindings and receive a distinct prefix.
+
+Supply one boolean expression to `SqlPolicyScope` or `Query::where()`. A top-level `UNION`, `INTERSECT` or `EXCEPT` is invalid in a predicate. A parenthesized subquery such as `id IN (SELECT id FROM a UNION SELECT id FROM b)` is valid.
 
 Regenerate mappers that add row filters, especially those built in `auto` mode. Move executable conditions into ordinary SQL. In `auto`, `mysql` and `mariadb`, the compiler rejects executable comments (`/*! … */` and `/*M! … */`) in `globalFilter` or where they prevent adding a static filter. If a dynamic branch supplies such a comment, the method uses the selected dialect or the client's syntax. PostgreSQL and SQLite treat it as an ordinary block comment. For MySQL, MariaDB or unknown syntax, the method stops before sending an ambiguous query.
 
@@ -394,6 +402,8 @@ When reading a field, a missing column is an error. A SQL `NULL` skips conversio
 For `cast="enum:App\UserStatus"`, an invalid backing value raises `ValueError` with the enum name and input type. The message omits the value. This also applies to the built-in `::from` named explicitly through `enum:` or `class:`. An argument of the wrong type still raises `TypeError`. Application factories and converters keep their own exceptions, so review their messages and trace arguments before logging.
 
 ## Preserve the identity of a row
+
+If a cast or converter returns an object for an ID, it must implement `Stringable`. The mapper compares its string form with the original column and checks the assigned ID after a constructor, setter or property hook runs. A different key stops hydration before the object enters the session.
 
 Imagine a station with the code `001`. Casting it to an integer would make it indistinguishable from `1`. Archetype rejects the conversion with `UnexpectedValueException`. Converting the string `"1"` to the integer `1` is fine because the key stays the same. Use a string for identifiers with significant leading zeroes. For a composite key, select every key column. The same rule applies to each part. Generated mappers order composite keys by PHP property name using case-sensitive string comparison. Declare the same ID properties for a type across the session. After regenerating, clear the affected L2 entity and collection regions.
 

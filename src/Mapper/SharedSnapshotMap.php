@@ -10,13 +10,38 @@ use Archetype\Database\TransactionHookExecutor;
 final class SharedSnapshotMap
 {
     /** @use TracksMapChanges<array<string, mixed>> */
-    use TracksMapChanges;
+    use TracksMapChanges {
+        clear as private clearEntries;
+    }
 
     /** @var list<\WeakMap<object, GraphWrite>> */
     private array $writeCaptures = [];
 
     /** @var \WeakMap<object, array<string, true>>|null Properties actually read, independent of the update mask. */
     private ?\WeakMap $loaded = null;
+
+    /** @var \WeakReference<SharedIdentityMap>|null */
+    private readonly ?\WeakReference $identities;
+
+    public function __construct(?SharedIdentityMap $identities = null)
+    {
+        $this->identities = $identities === null ? null : \WeakReference::create($identities);
+    }
+
+    public function clear(): void
+    {
+        $this->clearEntries();
+        $loaded = $this->loaded;
+        $this->loaded = null;
+        // Clearing snapshots alone must not make a managed partial object safe for a full update.
+        if ($loaded !== null) {
+            foreach ($this->identities?->get()?->getAll() ?? [] as $entity) {
+                if (isset($loaded[$entity])) {
+                    $this->recordLoaded($entity, $loaded[$entity]);
+                }
+            }
+        }
+    }
 
     /**
      * @internal

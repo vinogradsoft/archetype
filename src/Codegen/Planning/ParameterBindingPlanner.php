@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Linking\LinkedStatement;
+use Archetype\Mapper\DefaultPropertyMap;
 
 /** @internal Plan property reads for resolved method arguments. */
 final readonly class ParameterBindingPlanner
@@ -69,11 +70,11 @@ final readonly class ParameterBindingPlanner
             $property = $column->embedded->property ?? $mapped ?? $token;
             $owner = $type?->className();
             $mapId = $root === $writeParam ? $writeMap?->map->getPropertyMapId() : null;
-            $mapId ??= $owner !== null ? ($this->mapper->defaultPropertyMapIds()[$owner] ?? null) : null;
-            $map = $mapId !== null ? $this->mapper->getPropertyMap($mapId) : null;
-            $result = $map === null && $owner !== null ? $this->mapper->findResultMapByType($owner) : null;
             $embedded = null;
             try {
+                $mapId ??= $owner === null ? null : DefaultPropertyMap::forType($owner, $this->mapper->defaultPropertyMapIds());
+                $map = $mapId === null ? null : $this->mapper->getPropertyMap($mapId);
+                $result = $map === null && $owner !== null ? $this->mapper->findResultMapByType($owner) : null;
                 $read = $this->reads->plan($property, $owner, $map, $result);
             } catch (\RuntimeException $error) {
                 if ($column !== null) {

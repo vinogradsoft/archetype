@@ -293,6 +293,23 @@ SQL;
         self::assertSame(['__qb0' => 1, '__qb1' => 4], $query->getBindParams());
     }
 
+    /** @group security */
+    public function testSetOperatorsCannotChangeTheQueryThroughACondition(): void
+    {
+        $query = Query::select('id')->from('items')->where('visible = ?', [1]);
+        foreach (['UNION', 'INTERSECT', 'EXCEPT'] as $operator) {
+            try {
+                $query->where("active = ? {$operator} SELECT id FROM items", [2]);
+                self::fail('Expected a predicate error');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('predicate', $error->getMessage());
+            }
+        }
+        $query->where('id IN (SELECT ? UNION SELECT ?)', [3, 4]);
+        self::assertSame('SELECT id FROM items WHERE visible = :__qb0 AND id IN (SELECT :__qb1 UNION SELECT :__qb2)', (string)$query);
+        self::assertSame(['__qb0' => 1, '__qb1' => 3, '__qb2' => 4], $query->getBindParams());
+    }
+
     public function testSubqueryRemapsOnlyActualParametersInOnePass(): void
     {
         $sub = new RawExpression("SELECT ':x' AS label, :x AS a, :__qbs0_x AS b /* :x */", ['x' => 1, '__qbs0_x' => 2]);

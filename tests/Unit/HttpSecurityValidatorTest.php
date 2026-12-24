@@ -67,6 +67,26 @@ final class HttpSecurityValidatorTest extends TestCase
         $validator->validateHttpEndpoint('base_uri', 'https://api.example.test');
     }
 
+    public function testEndpointAndAllowlistRequireValidDnsLabels(): void
+    {
+        $validator = new HttpSecurityValidator(static fn() => ['8.8.8.8']);
+        self::assertSame(['8.8.8.8'], $validator->requestIps('base_uri', 'https://api-1.example.test.'));
+        foreach (['-api.test', 'api.-test', 'api-.test', '.api.test', 'api..test', str_repeat('a', 64) . '.test'] as $host) {
+            self::assertFalse(HttpSecurityValidator::isValidHost($host));
+            foreach ([
+                fn() => $validator->requestIps('base_uri', "https://{$host}"),
+                fn() => HttpSecurityValidator::normalizeHostAllowlist([$host]),
+            ] as $validate) {
+                try {
+                    $validate();
+                    self::fail('Accepted an invalid DNS label');
+                } catch (\RuntimeException $error) {
+                    self::assertStringContainsString('invalid', $error->getMessage());
+                }
+            }
+        }
+    }
+
     public function testResolverMayReturnSparseKeysButAllAddressesAreChecked(): void
     {
         $ips = [2 => ' 8.8.8.8 ', 5 => '8.8.8.8', 9 => '2001:4860:4860::8888'];

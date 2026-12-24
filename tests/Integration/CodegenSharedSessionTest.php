@@ -9,6 +9,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
@@ -71,6 +72,25 @@ interface StockQueries
     public function find(int $warehouseId, int $sku): StockLine;
     public function view(int $warehouseId, int $sku): StockLine;
     public function save(StockLine $line): int;
+}
+
+final class IndexedRecord
+{
+    public string $id;
+    public string $part = '';
+    public string $label;
+}
+
+interface SingleIndex
+{
+    public function find(string $id): IndexedRecord;
+    public function save(IndexedRecord $row): int;
+}
+
+interface PairIndex
+{
+    public function find(string $id, string $part): IndexedRecord;
+    public function save(IndexedRecord $row): int;
 }
 
 final class CodegenSharedSessionTest extends TestCase
@@ -167,6 +187,34 @@ final class CodegenSharedSessionTest extends TestCase
         $work->flush();
         self::assertSame(['select', 'update'], $calls);
         self::assertSame(['name' => 'Grace', 'address' => 'First Street'], $this->db->select('SELECT name,address FROM users')[0]);
+    }
+
+    /** @group security */
+    public function testClearingManagedStateForgetsTheProjectionOfARetainedObject(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        $work->clearManagedState();
+        self::assertSame([], $this->context->snapshotMap->loadedProperties($user));
+        $work->attach($user);
+        $user->address = 'New address';
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('New address', $user->address);
+        $work->flush();
+        self::assertSame('New address', $this->db->select('SELECT address FROM users')[0]['address']);
+    }
+
+    /** @group security */
+    public function testClearingSnapshotsAloneCannotPromoteAPartialObjectToAFullyLoadedOne(): void
+    {
+        [$orders, $users] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $this->context->snapshotMap->clear();
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('address');
+        $users->save($user);
     }
 
     public function testPartialObjectCannotOverwriteAnUnloadedField(): void
@@ -366,6 +414,64 @@ final class CodegenSharedSessionTest extends TestCase
         self::assertSame(1, $orders->removeUser(1));
         self::assertNull($this->context->snapshotMap->get(DirectoryUser::class, '1'));
         self::assertNull($users->lookup(1));
+    }
+
+    /** @group security */
+    public function testSingleAndCompositeIdentitiesStaySeparateAcrossReadsCachesAndWrites(): void
+    {
+        $this->db->update('CREATE TABLE singles (id TEXT PRIMARY KEY, label TEXT)');
+        $this->db->update('CREATE TABLE pairs (id TEXT, part TEXT, label TEXT, PRIMARY KEY(id,part))');
+        $this->db->insert("INSERT INTO singles VALUES ('1:a1:b', 'single')");
+        $this->db->insert("INSERT INTO pairs VALUES ('a', 'b', 'pair')");
+        foreach (['SingleIndex' => 'singles', 'PairIndex' => 'pairs'] as $prefix => $table) {
+            $pair = $table === 'pairs';
+            $second = $pair ? '<id property="part" column="part"/>' : '';
+            $find = $pair ? ' AND part=#{part}' : '';
+            $save = $pair ? ' AND part=#{row.part}' : '';
+            $mapping = (new MappingCompiler())->compileXml(<<<XML
+                <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\\{$prefix}">
+                  <resultMap id="Row" type="Test\Integration\IndexedRecord" update="save"
+                             cacheUsage="nonstrict_read_write" cacheRegion="indexes">
+                    <id property="id" column="id"/>{$second}
+                    <result property="label" column="label"/>
+                  </resultMap>
+                  <select id="find" resultMap="Row" lookup="primaryKey">SELECT * FROM {$table} WHERE id=#{id}{$find}</select>
+                  <update id="save">UPDATE {$table} SET label=#{row.label} WHERE id=#{row.id}{$save}</update>
+                </mapper>
+                XML);
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        }
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        $single = SingleIndexRegistry::create($this->clients, $this->context, $cache);
+        $pair = PairIndexRegistry::create($this->clients, $this->context, $cache);
+        $reads = [];
+        $this->db->setLogger(static function (string $kind, string $sql) use (&$reads): void {
+            if ($kind === 'select') {
+                $reads[] = $sql;
+            }
+        });
+        $one = $single->find('1:a1:b');
+        $two = $pair->find('a', 'b');
+        self::assertNotSame($one, $two);
+        self::assertSame($one, $single->find('1:a1:b'));
+        self::assertSame($two, $pair->find('a', 'b'));
+        $fresh = new SessionContext();
+        self::assertSame('pair', PairIndexRegistry::create($this->clients, $fresh, $cache)->find('a', 'b')->label);
+        self::assertSame('single', SingleIndexRegistry::create($this->clients, $fresh, $cache)->find('1:a1:b')->label);
+        self::assertCount(2, $reads);
+
+        $one->label = 'direct';
+        self::assertSame(1, $single->save($one));
+        self::assertFalse($single->containsEntity(IndexedRecord::class, '1:a1:b'));
+        self::assertTrue($pair->containsEntity(IndexedRecord::class, ['id' => 'a', 'part' => 'b']));
+        $two->label = 'graph';
+        $pair->updateGraph($two);
+        self::assertFalse($pair->containsEntity(IndexedRecord::class, ['id' => 'a', 'part' => 'b']));
+        $snapshots = $this->context->snapshotMap;
+        self::assertSame(['label' => 'direct'], $snapshots->get(IndexedRecord::class, IdentityKey::encode('1:a1:b')));
+        self::assertSame(['label' => 'graph'], $snapshots->get(IndexedRecord::class, IdentityKey::encode(['a', 'b'])));
+        self::assertSame('direct', $this->db->select('SELECT label FROM singles')[0]['label']);
+        self::assertSame('graph', $this->db->select('SELECT label FROM pairs')[0]['label']);
     }
 
     public function testReorderedCompositeKeysUseTheSameIdentityForReadsAndWrites(): void

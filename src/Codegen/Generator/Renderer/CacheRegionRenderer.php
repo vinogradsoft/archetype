@@ -129,7 +129,6 @@ PHP;
                 // The data access class will reload the row.
             }
         }
-        return null;
 PHP;
     }
 

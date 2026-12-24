@@ -8,6 +8,7 @@ use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -25,6 +26,28 @@ use Test\Support\SqliteAccess;
 final class Payload
 {
     public function __construct(public mixed $token, public mixed $label, public mixed $quantity, public mixed $raw) {}
+}
+
+interface TokenSource {}
+interface OtherSource {}
+interface BothSources extends TokenSource, OtherSource {}
+
+class BasePayload implements TokenSource
+{
+    public function __construct(public mixed $token, public string $quantity = '12') {}
+}
+
+final class ChildPayload extends BasePayload {}
+
+interface InheritedWrites
+{
+    public function typed(ChildPayload $item): void;
+    public function dynamic(object $item): void;
+}
+
+interface AmbiguousWrites
+{
+    public function save(BothSources $item): void;
 }
 
 final class Label
@@ -119,6 +142,36 @@ final readonly class EntryId implements \Stringable
 {
     public function __construct(public string $value) {}
     public function __toString(): string { return $this->value; }
+
+    public static function from(string $value): self
+    {
+        return new self(strtoupper($value));
+    }
+
+    public static function opaque(string $value): object
+    {
+        return (object)['value' => $value];
+    }
+}
+
+final class CastEntry
+{
+    public EntryId $id;
+
+    public function __construct(EntryId $id)
+    {
+        $this->id = $id->value === 'CTOR' ? new EntryId('OTHER') : $id;
+    }
+
+    public function setId(EntryId $id): void
+    {
+        $this->id = $id->value === 'SET' ? new EntryId('OTHER') : $id;
+    }
+}
+
+interface CastEntries
+{
+    public function find(string $id): CastEntry;
 }
 
 final class EntryIdConverter
@@ -127,7 +180,7 @@ final class EntryIdConverter
 
     public function from(string $value): EntryId
     {
-        return new EntryId($value);
+        return EntryId::from($value);
     }
 
     public function to(EntryId $id): string
@@ -399,11 +452,77 @@ final class CodegenWriteInputTest extends TestCase
         ]], $this->db->select('SELECT * FROM entries'));
     }
 
+    public function testDeclaredAndDynamicInputsUseTheMostSpecificDefaultMap(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\InheritedInput" interface="Test\Integration\WriteInput\InheritedWrites"
+                    secretConverter="Test\Integration\WriteInput\Secret">
+              <propertyMap id="Fallback" type="Test\Integration\WriteInput\TokenSource">
+                <property name="token" converter="Test\Integration\WriteInput\Label"/>
+              </propertyMap>
+              <propertyMap id="Fields" type="Test\Integration\WriteInput\basePayload">
+                <property name="token" secret="true"/>
+                <property name="quantity" cast="int"/>
+              </propertyMap>
+              <propertyMap id="Second" type="Test\Integration\WriteInput\BasePayload">
+                <property name="token" access="property"/>
+              </propertyMap>
+              <propertyMap id="Other" type="Test\Integration\WriteInput\OtherSource">
+                <property name="token" access="property"/>
+              </propertyMap>
+              <insert id="typed">INSERT INTO entries (stored,quantity) VALUES (#{item.token},#{item.quantity})</insert>
+              <insert id="dynamic">INSERT INTO entries (stored,quantity) VALUES (#{item.token},#{item.quantity})</insert>
+            </mapper>
+            XML);
+        self::assertSame('Fields', $mapping->dml('typed')->bindings->input('item.token')->read->mapId);
+        $mapper = $this->load($mapping);
+        $mapper->typed(new ChildPayload('one'));
+        $mapper->dynamic(new ChildPayload('two'));
+        $mapper->dynamic(new BasePayload('three'));
+        $mapper->dynamic(new class implements TokenSource {
+            public string $token = 'four';
+            public int $quantity = 7;
+        });
+        $mapper->dynamic((object)['token' => 'plain', 'quantity' => '08']);
+        self::assertSame(['one', 'two', 'three'], Secret::$calls);
+        self::assertSame(['four'], Label::$calls);
+        self::assertSame([12, 12, 12, 7, '08'], array_column(array_column($this->queries, 1), 'item__quantity'));
+        self::assertSame(['stored:string', 'stored:string', 'stored:string', 'label:string', 'plain'],
+            array_column(array_column($this->queries, 1), 'item__token'));
+        try {
+            $mapper->dynamic(new class implements BothSources {
+                public string $token = 'unmapped';
+                public int $quantity = 1;
+            });
+            self::fail('An ambiguous map must stop the write');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('Ambiguous default propertyMap', $error->getMessage());
+        }
+        self::assertCount(5, $this->queries);
+    }
+
+    public function testAmbiguousInheritedMapsForADeclaredTypeFailDuringPlanning(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Ambiguous default propertyMap');
+        (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\AmbiguousInput" interface="Test\Integration\WriteInput\AmbiguousWrites">
+              <propertyMap id="First" type="Test\Integration\WriteInput\TokenSource">
+                <property name="token" converter="Test\Integration\WriteInput\Secret"/>
+              </propertyMap>
+              <propertyMap id="Second" type="Test\Integration\WriteInput\OtherSource">
+                <property name="token" access="property"/>
+              </propertyMap>
+              <insert id="save">INSERT INTO entries (stored) VALUES (#{item.token})</insert>
+            </mapper>
+            XML);
+    }
+
     public function testForeachConversionsAreLocalToEachItemAndAnOuterArgumentIsShared(): void
     {
         $mapper = $this->load((new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Generated\LoopInput">
-              <propertyMap id="Fields" type="Test\Integration\WriteInput\Payload">
+              <propertyMap id="Fields" type="Test\Integration\WriteInput\BasePayload">
                 <property name="token" converter="Test\Integration\WriteInput\NullableLabel"/>
               </propertyMap>
               <insert id="save">
@@ -414,9 +533,9 @@ final class CodegenWriteInputTest extends TestCase
               </insert>
             </mapper>
             XML));
-        $common = new Payload('shared', '', 1, false);
-        $row = new Payload('first', '', 1, false);
-        $mapper->save($common, [$row, ['token' => 'plain'], new Payload(null, '', 1, false), $row]);
+        $common = new BasePayload('shared');
+        $row = new ChildPayload('first');
+        $mapper->save($common, [$row, ['token' => 'plain'], new BasePayload(null), $row]);
         self::assertSame(['first', 'shared', null, 'first'], NullableLabel::$calls);
         self::assertCount(1, $this->queries);
         $rows = $this->db->select('SELECT * FROM entries ORDER BY rowid');
@@ -429,7 +548,7 @@ final class CodegenWriteInputTest extends TestCase
     {
         $mapper = $this->load((new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Generated\BulkInput" interface="Test\Integration\WriteInput\BulkWrites">
-              <propertyMap id="Fields" type="Test\Integration\WriteInput\Payload">
+              <propertyMap id="Fields" type="Test\Integration\WriteInput\TokenSource">
                 <property name="token" converter="Test\Integration\WriteInput\NullableLabel"/>
               </propertyMap>
               <insert id="save" bulkParam="rows">
@@ -437,7 +556,7 @@ final class CodegenWriteInputTest extends TestCase
               </insert>
             </mapper>
             XML));
-        $item = new Payload('first', '', 1, false);
+        $item = new ChildPayload('first');
         $mapper->save(new \ArrayIterator([$item, ['token' => false], ['token' => null], $item]));
         self::assertSame(['first', 'first'], NullableLabel::$calls);
         self::assertSame(['converted:1', false, null, 'converted:2'], array_column(array_column($this->queries, 1), 'rows__token'));
@@ -592,6 +711,55 @@ final class CodegenWriteInputTest extends TestCase
         self::assertSame([$entry->id], EntryIdConverter::$writes);
         self::assertSame([['entry__label' => 'edited', 'entry__id' => 'A-2']], array_column($this->queries, 1));
         self::assertSame([['stored' => 'A-2', 'label' => 'edited']], $this->db->select('SELECT stored, label FROM entries'));
+    }
+
+    public function testStringableIdConversionMustPreserveTheStoredKey(): void
+    {
+        [$mapper] = $this->keyedEntries();
+        $this->db->insert("INSERT INTO entries (stored, label) VALUES ('a-2', 'first'), ('A-2', 'second')");
+        self::assertSame('second', $mapper->find('A-2')->label);
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('Conversion changes identity for id');
+        $mapper->find('a-2');
+    }
+
+    public static function objectIdentities(): iterable
+    {
+        yield 'factory' => ['Factory', '', '', 'from', 'lower', 'Conversion changes identity for id'];
+        yield 'constructor' => ['Constructor', 'constructor="auto"', '', 'from', 'CTOR', 'Assignment changes identity for id'];
+        yield 'setter' => ['Setter', '', 'writeAccess="setter"', 'from', 'SET', 'Assignment changes identity for id'];
+        yield 'opaque' => ['Opaque', '', '', 'opaque', 'VALUE', 'Expected an integer or string identity component'];
+    }
+
+    /** @dataProvider objectIdentities */
+    public function testObjectIdentityIsCheckedBeforeRegistration(
+        string $prefix, string $constructor, string $access, string $factory, string $key, string $message,
+    ): void {
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+            <mapper namespace="Test\Generated\ObjectIds" classPrefix="{$prefix}" interface="Test\Integration\WriteInput\CastEntries">
+              <resultMap id="Row" type="Test\Integration\WriteInput\CastEntry" {$constructor}>
+                <id column="stored" property="id" cast="class:Test\Integration\WriteInput\EntryId::{$factory}" {$access}/>
+              </resultMap>
+              <select id="find" resultMap="Row">SELECT stored FROM entries WHERE stored = #{id}</select>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $context = new SessionContext();
+        $mapper = $mapping->symbols->registry::create($this->clients, $context);
+        $this->db->insert("INSERT INTO entries (stored) VALUES ('OK'), (:id)", ['id' => $key]);
+        if ($factory === 'from') {
+            $row = $mapper->find('OK');
+            self::assertSame('OK', (string)$row->id);
+            self::assertSame($row, $mapper->find('OK'));
+        }
+        try {
+            $mapper->find($key);
+            self::fail('A converted or assigned ID was accepted without preserving the row key.');
+        } catch (\UnexpectedValueException $error) {
+            self::assertStringContainsString($message, $error->getMessage());
+        }
+        self::assertNull($context->identityMap->get(CastEntry::class, $key));
+        self::assertNull($context->snapshotMap->get(CastEntry::class, $key));
     }
 
     public function testConvertedIdSubstitutionAtBindingCannotRedirectManagedUpdate(): void

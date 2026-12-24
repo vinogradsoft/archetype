@@ -27,6 +27,28 @@ final class SqlTextSubstitutionTest extends TestCase
         SqlIdentifiers::identifier($name);
     }
 
+    public static function sqlValues(): iterable
+    {
+        foreach (['USER', 'Current_Role', 'CURRENT_CATALOG', 'CURRENT_SCHEMA', 'Utc_Date', 'UTC_TIME', 'UTC_TIMESTAMP',
+            'ISNULL', 'notnull'] as $word) {
+            foreach (['identifier', 'identifierList', 'selectList', 'orderBy', 'formatTextParams'] as $method) {
+                yield "{$method} {$word}" => [$method, $word];
+            }
+        }
+    }
+
+    /** @dataProvider sqlValues */
+    public function testBareValuesAndOperatorsCannotSupplyIdentifierText(string $method, string $word): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Invalid identifier list');
+        if ($method === 'formatTextParams') {
+            QueryInterpolation::formatTextParams(['column' => $word], 'identifier');
+        } else {
+            SqlIdentifiers::$method($word);
+        }
+    }
+
     public static function invalidFragments(): iterable
     {
         yield ['identifierList', 'id asc'];
@@ -49,6 +71,7 @@ final class SqlTextSubstitutionTest extends TestCase
     public function testPlainAndQualifiedNamesAndAllowlistedLists(): void
     {
         self::assertSame('u._name2', SqlIdentifiers::identifier(' u._name2 '));
+        self::assertSame('u.user, u.current_role AS role_id', SqlIdentifiers::selectList(['u.user', 'u.current_role AS role_id']));
         self::assertSame('u.name AS login, id', SqlIdentifiers::selectList(['u.name AS login', 'id']));
         $order = SqlIdentifiers::identifierFromAllowlist('name', ['name' => 'u.name DESC NULLS LAST, id']);
         self::assertSame(['cols' => 'u.name AS login, id', 'sort' => $order],

@@ -18,20 +18,35 @@ final class SqlFragments
         string $open = '',
         string $close = '',
         string $dialect = 'portable',
+        bool $identifiers = false,
     ): string {
+        $sql = $open . implode($separator, $parts) . $close;
+        $offset = strlen($open);
+        $checked = 0;
         $previous = $open;
         foreach ($parts as $index => $part) {
             if ($index !== 0 && $separator !== '') {
                 $previous = self::checkJoin($previous, $separator, $dialect);
+                if ($identifiers && $offset > $checked) {
+                    $checked = SqlIdentifiers::joinedNameEnd($sql, $offset);
+                }
+                $offset += strlen($separator);
             }
             if ($part !== '') {
                 $previous = self::checkJoin($previous, $part, $dialect);
+                if ($identifiers && $offset > $checked) {
+                    $checked = SqlIdentifiers::joinedNameEnd($sql, $offset);
+                }
+                $offset += strlen($part);
             }
         }
         if ($close !== '') {
             self::checkJoin($previous, $close, $dialect);
+            if ($identifiers && $offset > $checked) {
+                SqlIdentifiers::joinedNameEnd($sql, $offset);
+            }
         }
-        return $open . implode($separator, $parts) . $close;
+        return $sql;
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */

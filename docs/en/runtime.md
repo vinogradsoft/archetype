@@ -37,6 +37,8 @@ Suppose you read `MSK-01` twice before calling `flush()`. Between the two reads,
 
 Each ID column used for an identity key must contain an integer, a string or `null`. The mapper checks the raw column before a lookup and throws `UnexpectedValueException` for booleans, floats, arrays, resources and objects. Normalize the column in SQL or in your database client. The integer `1` and the string `'1'` denote the same key. The string `'001'` remains distinct. In the domain model an ID converter may return a `Stringable` value object whose string form preserves the key.
 
+The identity and snapshot maps use encoded keys. A single ID containing `:` gains one leading colon. For example, `'1:a1:b'` becomes `':1:a1:b'` while the pair `['a', 'b']` becomes `'1:a1:b'`. Pass the original ID to mapper methods and the public L2 API.
+
 Keep the ID stable after loading or scheduling an object. A `null`, an empty string or the integer `0` in any ID component means the key is missing. The string `'0'` is valid. During automatic change detection, `flush()` checks each writable object's type and ID against its managed key. The snapshot map uses that key to compare the current values with the original ones. If the snapshot is missing, the unit of work schedules a full update.
 
 The session records which properties each read supplied. If a join loads only `id` and `name`, an untouched PHP default for `address` cannot trigger an update. A full update that needs `address` fails with `LogicException` until you load it. A wider read, including `lookup="primaryKey"`, fetches missing fields into the same object and preserves edits to loaded fields.
@@ -80,11 +82,13 @@ For explicit writes, use the same `UnitOfWork` that tracks your objects. Suppose
 | `remove($entity)` | Schedule a deletion or cancel a pending insert of the same instance |
 | `flush()` | Detect changes, execute pending writes and clear the completed queue |
 | `clear()` | Discard the pending queue while keeping managed objects and snapshots |
-| `clearManagedState()` | Discard the queue, shared identity map and shared snapshots |
+| `clearManagedState()` | Discard the queue, shared identity map, snapshots and tracking of loaded properties |
 
 By default, `persist()` rejects an entity with a missing ID before changing the queue. To schedule an insert instead, map an insert statement and set both `idStrategy="generated"` and `persistMissingId="insert"` on the result map. The database assigns the ID during `flush()`.
 
 Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
+
+If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Load missing fields before detaching a partial object if you intend to reattach it for a full update. Clearing only the snapshots leaves the loaded-field checks in place for objects still in the identity map.
 
 ## Use a transaction
 
@@ -380,6 +384,8 @@ After commit, a `read_write` graph refresh uses a designated lookup on the clien
 
 ### Declare a row lookup for L2
 
+Each entity entry records its source projection. The mapper checks the source, result map and required column names before using the row. A mismatch or an older entry without this information causes a cache miss. Different projections in the same region share one slot per ID, so a write can evict that ID for all readers. Separate frequently alternating projections into different regions only if your application invalidates each region on writes.
+
 Mark one select per result map in each active SQL profile. A method name or a parameter named `id` never selects a lookup.
 
 ```xml
@@ -411,6 +417,8 @@ For an internal lookup with an `int` argument, a string such as `"10"` must surv
 ### Loading collections
 
 To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
+
+A collection can share rows with its ID lookup when the compiler verifies the same client, profile, table and physical source for every required column. Otherwise only rows from the collection's own query can populate it. If a cached member has a different projection or lacks a required field, the mapper reloads the collection in one query.
 
 In `column="{postId=id}"`, `id` belongs to the post. For a loader with `WHERE post_id = #{postId}`, the mapper invalidates lists using the comment's `post_id`. A more complex loader, for example one with additional filters, may leave the column ambiguous when both maps use `id`. If compilation rejects the write, select `id AS post_id` on posts, map `<id property="id" column="post_id"/>` on the post and use `column="{postId=post_id}"` on the collection.
 
@@ -534,6 +542,8 @@ Both built-in transports require an absolute HTTP or HTTPS URI with a host. The 
 Archetype's error messages omit user information, the query string and the fragment from the request URI. They also escape line breaks. Keep credentials out of paths. A third-party exception in the cause chain can contain its own unfiltered text.
 
 ### Address selection for API and OAuth
+
+Use IP literals or DNS names with nonempty labels of at most 63 ASCII letters, digits or hyphens. A label must start and end with a letter or digit. For example, `api-2.example.org` is valid and `-api.example.org` is invalid. These rules apply to `base_uri`, `oauth.token_url`, `host_allowlist` and native address pinning.
 
 `registerHttp()` stores a factory. The first `get('orders')` checks the endpoints and the selected transport. Each POST, including retries, may connect only to an IP approved for that attempt when pinning is required. The client checks the gateway before fetching or refreshing a token. It checks `oauth.token_url` separately before each token request. If either check fails, the client sends neither POST for that attempt.
 

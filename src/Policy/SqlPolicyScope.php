@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Policy;
 
+use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlParameters;
@@ -31,6 +32,7 @@ final class SqlPolicyScope
                 'Policy scope WHERE clause must not contain SQL comments ("--", "#" or "/*")'
             );
         }
+        SqlClauses::assertPredicate($normalizedWhere);
         $this->whereClause = $normalizedWhere;
 
         $normalizedBindings = [];

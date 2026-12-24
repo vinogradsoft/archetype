@@ -105,14 +105,11 @@ final class HydrationPlanner
                     alsoBound: $bindHydrator && $id && ($hydrateExisting || ($build && $constructor === null)),
                 );
             }
-            $preserve = $id && ($write->byReference
-                || ($position !== null && PropertyAccessPlanner::byReference($class?->getConstructor(), $position)));
             $properties[$property] = new HydratedProperty(
                 $write->setter,
                 $privateParent,
                 $slot?->isReadOnly() ? $owner : null,
                 $id && ($paths[$property]->method !== null || $write->setter !== null || $slot?->hasHooks()),
-                $preserve,
                 ScalarType::tryFrom($field?->getCast() ?? ''),
             );
         }

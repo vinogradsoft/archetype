@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Analysis\PrimaryKeyLookup;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
@@ -30,7 +29,7 @@ final class L2CollectionCachePlanner
             }
             $ownerMap = $query->parent;
             $relation = $query->relation;
-            [$config, $targetId] = $this->resolveRelation($linked, $query);
+            $config = $this->resolveRelation($linked, $query);
             $relationId = $config['relationId'];
             if (isset($relations[$relationId]) && $relations[$relationId] !== $config) {
                 throw new \RuntimeException("Conflicting collection cache config for relation '{$relationId}'.");
@@ -47,7 +46,7 @@ final class L2CollectionCachePlanner
                 $mutations[$mutation['statementId']][] = [
                     'relationId' => $relationId,
                     'ownerMapId' => $ownerMap->getId(),
-                    'targetMapId' => $targetId,
+                    'targetMapId' => $config['targetMapId'],
                     'mutationType' => $mutation['mutationType'],
                     'batchParam' => $mutation['batchParam'],
                     'paramOrder' => $config['paramOrder'],
@@ -122,7 +121,7 @@ final class L2CollectionCachePlanner
         return $byStatement;
     }
 
-    /** @return array{RelationConfig, string} */
+    /** @return RelationConfig */
     private function resolveRelation(LinkedMapping $linked, RelationQuery $query): array
     {
         $ownerMap = $query->parent;
@@ -132,8 +131,9 @@ final class L2CollectionCachePlanner
         $paramOrder = array_keys($columns);
         $targetId = $targetResultMap->getId();
         $lookup = $linked->lookups[$targetId] ?? null;
-        [$physical, $aliases] = self::targetKeyColumns($query, $lookup) ?? [null, null];
-        return [[
+        $select = self::targetSelect($query, $lookup);
+        [$physical, $aliases] = self::targetKeyColumns($query, $lookup, $select) ?? [null, null];
+        return [
             'client' => $query->client,
             'relationId' => $query->cacheId,
             'usage' => $relation->getCacheUsage() ?? throw new \LogicException('Missing cache usage'),
@@ -149,19 +149,13 @@ final class L2CollectionCachePlanner
             'targetLookup' => $lookup,
             'targetKeyColumns' => $physical,
             'targetKeyAliases' => $aliases,
-            'targetColumns' => $lookup->required ?? MapColumns::rowNames(
-                $targetResultMap, $linked->discriminators[$targetId] ?? null, $linked->resultColumns, $linked->queries,
-            ),
-        ], $targetId];
+            'targetMapId' => $targetId,
+            'targetSource' => $lookup !== null && self::sameProjection($query, $lookup, $select)
+                ? $lookup->statementId : $query->source->id,
+        ];
     }
 
-    /**
-     * The owner's id and the member's id may share a name. The loader predicate
-     * identifies which member column holds each part of the owner's key.
-     * @return array{array<string,string>, ?array<string,string>}|null Physical columns for DML and
-     *         aliases for hydration, both keyed by loader parameter in cache key order.
-     */
-    private static function targetKeyColumns(RelationQuery $query, ?PrimaryKeyLookup $lookup): ?array
+    private static function targetSelect(RelationQuery $query, ?PrimaryKeyLookup $lookup): ?SqlBoundSelect
     {
         $read = $query->select;
         if ($query->batchSelect !== null || $read->isDynamic() || $read->textSubstitution !== null
@@ -170,9 +164,35 @@ final class L2CollectionCachePlanner
         }
         $sql = $read->sql;
         $order = stripos($sql, 'order') === false ? null : SqlBoundaries::clausePositions($sql)['order'];
-        $select = SqlBoundSelect::parse($order === null ? $sql : substr($sql, 0, $order));
-        if ($select === null || ($lookup !== null && $select->table !== $lookup->table)
-            || count($select->predicates) !== count($query->columns)) {
+        $select = SqlBoundSelect::parse($order === null ? $sql : substr($sql, 0, $order), allowOtherFilters: true);
+        return $lookup !== null && $select?->table !== $lookup->table ? null : $select;
+    }
+
+    /** Only share a lookup row when every mapped alias comes from the same physical column. */
+    private static function sameProjection(RelationQuery $query, PrimaryKeyLookup $lookup, ?SqlBoundSelect $select): bool
+    {
+        if ($select === null || $query->source->profile !== $lookup->profile) {
+            return false;
+        }
+        foreach ($lookup->required as $name) {
+            $column = $select->columns === null ? $name : ($select->columns[$name] ?? null);
+            $expected = $lookup->columns === null ? $name : ($lookup->columns[$name] ?? null);
+            if ($column === null || $column !== $expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The owner's id and the member's id may share a name. The loader predicate
+     * identifies which member column holds each part of the owner's key.
+     * @return array{array<string,string>, ?array<string,string>}|null Physical columns for DML and
+     *         aliases for hydration, both keyed by loader parameter in cache key order.
+     */
+    private static function targetKeyColumns(RelationQuery $query, ?PrimaryKeyLookup $lookup, ?SqlBoundSelect $select): ?array
+    {
+        if ($select === null || count($select->predicates) !== count($query->columns)) {
             return null;
         }
         $columns = array_flip($select->predicates);

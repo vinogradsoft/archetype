@@ -21,7 +21,7 @@ final class SessionContext
     public function __construct()
     {
         $this->identityMap = new SharedIdentityMap();
-        $this->snapshotMap = new SharedSnapshotMap();
+        $this->snapshotMap = new SharedSnapshotMap($this->identityMap);
     }
 
     /** @internal A lookup can reuse objects loaded by any mapper in this session. */

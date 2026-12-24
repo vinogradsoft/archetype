@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Runtime;
 
+use Archetype\Mapper\DefaultPropertyMap;
 use Archetype\Mapper\MappedProperty;
 
 /**
@@ -17,7 +18,7 @@ final class PropertyAccessHelper
 
     /**
      * @param literal-string $prop
-     * @param array<string, array{access:string, properties:array<string, array{access:?string, method:?string, converter:?string, cast:?string}>}> $maps Default maps by actual class for untyped inputs.
+     * @param array<string, array{access:string, properties:array<string, array{access:?string, method:?string, converter:?string, cast:?string}>}> $maps Default maps keyed by lowercase class or interface name.
      */
     public static function readProperty(mixed $value, string $prop, array $maps = []): mixed
     {
@@ -31,7 +32,7 @@ final class PropertyAccessHelper
             throw new \RuntimeException("Cannot read property '{$prop}' from non-object");
         }
 
-        $map = $maps[$value::class] ?? null;
+        $map = DefaultPropertyMap::forType($value::class, $maps);
         if ($map === null) {
             return self::readObject($value, $prop, 'auto');
         }

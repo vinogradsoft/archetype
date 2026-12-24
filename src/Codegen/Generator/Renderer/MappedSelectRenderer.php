@@ -258,6 +258,7 @@ PHP;
 
 PHP;
             if ($resultMap->hasCache()) {
+                $sourceId = var_export($methodName, true);
                 $lookup .= $readTx;
                 $readTx = '';
                 $cached = $scope->fresh('__cachedRow');
@@ -266,8 +267,8 @@ PHP;
                 ));
                 $lookup .= <<<PHP
         if ({$transaction} === null && {$lookupKey} !== null && {$existing} === null) {
-            {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$lookupKey});
-            if ({$cached} !== null) {
+            {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$lookupKey}, {$sourceId});
+            if (is_array({$cached})) {
                 {$entity} = \$this->objectConstructor->{$builder}({$cached});
 {$registerHit}
                 return {$entity};
@@ -277,7 +278,7 @@ PHP;
 PHP;
                 $store = <<<PHP
         if ({$transaction} === null && {$key} !== null) {
-            \$this->l2EntityCacheStoreRow({$typeLiteral}, {$key}, {$row});
+            \$this->l2EntityCacheStoreRow({$typeLiteral}, {$key}, {$sourceId}, {$row});
         }
 
 PHP;

@@ -357,6 +357,10 @@ final class SqlLexer
         if ($left === '' || $right === '') {
             return null;
         }
+        // A client without a declared dialect can execute the assembled SQL on SQLite.
+        if ($dialect === 'portable') {
+            $dialect = 'sqlite';
+        }
         if ($left[-1] === ':') {
             if ($right[0] === ':') {
                 if ($dialect === 'sqlite') {

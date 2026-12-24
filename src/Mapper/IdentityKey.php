@@ -24,7 +24,11 @@ final class IdentityKey
             return $value === 0 ? null : (string)$value;
         }
         if (is_string($value)) {
-            return $value === '' ? null : $value;
+            if ($value === '') {
+                return null;
+            }
+            // A composite key always starts with a decimal length and contains a colon.
+            return str_contains($value, ':') ? ':' . $value : $value;
         }
         if ($value === null || !$strict) {
             return null;
@@ -49,11 +53,14 @@ final class IdentityKey
         }
         $key = '';
         foreach ($parts as $value) {
-            $part = $raw ? self::column($value) : self::component($value);
-            if ($part === null) {
+            if (!$raw && $value instanceof \Stringable) {
+                $value = (string)$value;
+            }
+            // Tuple lengths already delimit the original bytes, including any colons.
+            $part = is_string($value) ? $value : self::column($value);
+            if ($part === null || $part === '') {
                 return null;
             }
-            // Byte lengths preserve boundaries even for arbitrary binary strings.
             $key .= strlen($part) . ':' . $part;
         }
         return $key;

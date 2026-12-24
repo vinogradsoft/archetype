@@ -11,7 +11,7 @@ final class SqlFragmentsTest extends TestCase
 {
     public function testJoinPreservesATypeCastAcrossEmptyFragments(): void
     {
-        self::assertSame(':id::int', SqlFragments::join([':id', ':', '', ':', 'int']));
+        self::assertSame(':id::int', SqlFragments::join([':id', ':', '', ':', 'int'], dialect: 'standard'));
         self::assertSame(':id::int', SqlFragments::join([':id:', ':', 'int'], dialect: 'standard'));
     }
 
@@ -28,7 +28,10 @@ final class SqlFragmentsTest extends TestCase
         self::assertSame('@amount', SqlFragments::join(['@', '', 'amount'], dialect: 'mysql'));
     }
 
-    /** @dataProvider splitParameters */
+    /**
+     * @group security
+     * @dataProvider splitParameters
+     */
     public function testJoinRejectsAnExtensionAcrossMultipleFragments(array $parts, string $separator = ''): void
     {
         $this->expectException(\RuntimeException::class);
@@ -39,8 +42,24 @@ final class SqlFragmentsTest extends TestCase
     public static function splitParameters(): iterable
     {
         yield 'path' => [[':id', '.', '', 'name']];
+        yield 'portable cast' => [[':id', '::int']];
+        yield 'portable suffix' => [[':id', '(arg)']];
+        yield 'portable numeric suffix' => [[':id', '(1)']];
+        yield 'portable split cast' => [[':id:', ':', 'int']];
         yield 'separator' => [[':id', 'name'], '.'];
         yield 'literal dollar' => [[':id', '${value}']];
+    }
+
+    /** @group security */
+    public function testOnlyTheCompletedWordIsCheckedAtIdentifierBoundaries(): void
+    {
+        self::assertSame('username', SqlFragments::join(['us', '', 'er', 'name'], identifiers: true));
+        self::assertSame('u.user, u.id DESC', SqlFragments::join(['u.us', 'er, u.id DESC'], identifiers: true));
+        self::assertSame('USER', SqlFragments::join(['US', 'ER']));
+        self::assertSame('username', SqlFragments::join(['s', 'name'], 'er', 'u', identifiers: true));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Invalid identifier');
+        SqlFragments::join(['s', 'e'], open: 'u', close: 'r', identifiers: true);
     }
 
     public static function fragments(): iterable

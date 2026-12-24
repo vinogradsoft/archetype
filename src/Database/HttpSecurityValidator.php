@@ -170,7 +170,8 @@ final readonly class HttpSecurityValidator
         if (str_ends_with($host, '.') && preg_match('/^(?:(?:0x[0-9a-f]+|[0-9]+)\.)+\z/', $host) === 1) {
             return false;
         }
-        return filter_var($host, FILTER_VALIDATE_IP) !== false || preg_match('/^[a-z0-9.-]+\z/', $host) === 1;
+        return filter_var($host, FILTER_VALIDATE_IP) !== false
+            || filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
     }
 
     /** Validate the shape without echoing endpoint or credential values. */

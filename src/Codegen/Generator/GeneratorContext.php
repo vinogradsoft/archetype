@@ -75,11 +75,11 @@ final readonly class GeneratorContext
     public function renderIdentityCheck(string $source, string $result, string $property, bool $conversion = false): array
     {
         // Conversions use locals. A mapped getter, by contrast, must only run once.
-        $guard = $conversion ? "{$result} !== {$source} && !is_object({$result}) && " : "!is_object({$source}) && ";
-        $key = '\\Archetype\\Mapper\\IdentityKey::encode';
+        $guard = $conversion ? "{$result} !== {$source} && " : '';
+        $key = '\\Archetype\\Mapper\\IdentityKey';
         $action = $conversion ? 'Conversion' : 'Assignment';
         return [
-            "if ({$guard}{$key}({$result}) !== {$key}({$source})) {",
+            "if ({$guard}{$key}::component({$result}) !== {$key}::column({$source})) {",
             "    throw new \\UnexpectedValueException('{$action} changes identity for {$property}');",
             '}',
         ];

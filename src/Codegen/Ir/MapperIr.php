@@ -377,7 +377,7 @@ final class MapperIr
             throw new DuplicateDeclarationException('propertyMap', 'id', $id);
         }
         $this->propertyMaps[$id] = $map;
-        $this->defaultPropertyMapIds[ltrim($map->getType(), '\\')] ??= $id;
+        $this->defaultPropertyMapIds[strtolower(ltrim($map->getType(), '\\'))] ??= $id;
     }
 
     /** @return array<string, string> */

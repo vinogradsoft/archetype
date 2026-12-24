@@ -14,6 +14,7 @@ final class NativeHttpTransportDnsPinningTest extends TestCase
     {
         $ip = '93.184.216.34';
         yield 'HTTPS' => ['https://api.example.test/select', [$ip], 'api.example.test:443:' . $ip];
+        yield 'internal hyphen' => ['https://api-1.example.test/select', [$ip], 'api-1.example.test:443:' . $ip];
         yield 'explicit port' => ['https://API.example.test:8443/select', [$ip], 'api.example.test:8443:' . $ip];
         yield 'HTTP' => ['http://api.example.test/select', [$ip], 'api.example.test:80:' . $ip];
         yield 'literal' => ["https://{$ip}/select", [$ip], "{$ip}:443:{$ip}"];
@@ -67,6 +68,14 @@ final class NativeHttpTransportDnsPinningTest extends TestCase
             self::fail('Expected rejection of an invalid address');
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('Invalid pinned', $e->getMessage());
+        }
+        foreach (['-api.test', '+api.test', '*'] as $host) {
+            try {
+                $transport->postJson("https://{$host}/select", [], '{}', 1.0, ['93.184.216.34']);
+                self::fail('Expected rejection before the cURL call');
+            } catch (\RuntimeException $error) {
+                self::assertSame('Invalid pinned HTTP destination', $error->getMessage());
+            }
         }
         self::assertSame(0, $calls);
     }

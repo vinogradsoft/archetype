@@ -8,8 +8,9 @@ use Archetype\Codegen\Analysis\PrimaryKeyLookup;
 /**
  * @internal A collection entry stores ordered IDs. Only its declared primary key
  * select or a cached target can supply the rows for those IDs.
+ * @phpstan-import-type EntityConfig from MapperCachePlan
  * @phpstan-type CollectionConfig array{
- *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, required?:array<string,true>
+ *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, targetSource?:string
  * }
  */
 final readonly class CollectionCacheReadPlan
@@ -21,10 +22,9 @@ final readonly class CollectionCacheReadPlan
     public bool $hasCachedTargets;
     public bool $allTargetsCached;
 
-    /** @param list<string> $cachedTypes */
-    public function __construct(CollectionCachePlan $collections, array $cachedTypes)
+    /** @param array<string, EntityConfig> $entities */
+    public function __construct(CollectionCachePlan $collections, array $entities)
     {
-        $types = array_fill_keys($cachedTypes, true);
         $config = $lookups = [];
         $cached = 0;
         foreach ($collections->relations as $id => $relation) {
@@ -35,12 +35,12 @@ final readonly class CollectionCacheReadPlan
                 'idColumns' => $relation['idColumns'],
                 'paramOrder' => $relation['paramOrder'],
             ];
-            if (isset($types[$relation['targetType']])) {
+            if (isset($entities[$relation['targetType']]['projections'][$relation['targetSource']])) {
                 $config[$id]['targetType'] = $relation['targetType'];
-                $config[$id]['required'] = array_fill_keys($relation['targetColumns'], true);
+                $config[$id]['targetSource'] = $relation['targetSource'];
                 ++$cached;
             }
-            if ($relation['targetLookup']?->client === $relation['client']) {
+            if ($relation['targetLookup']?->statementId === $relation['targetSource']) {
                 $lookups[$id] = $relation['targetLookup'];
             }
         }

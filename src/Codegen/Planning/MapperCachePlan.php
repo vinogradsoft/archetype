@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Linking\LinkedMapping;
@@ -11,8 +12,10 @@ use Archetype\Codegen\MappingException;
 /**
  * @internal One configuration for the registry, mapper and data access class.
  * @phpstan-import-type CollectionConfig from CollectionCacheReadPlan
+ * @phpstan-type Projection array{signature:string, required:array<string,true>}
  * @phpstan-type EntityConfig array{
- *     usage:string, region:string, idColumns:string[], discriminatorColumn:?string, versionColumn:?string
+ *     usage:string, region:string, idColumns:string[], discriminatorColumn:?string, versionColumn:?string,
+ *     projections:array<string, Projection>
  * }
  */
 final readonly class MapperCachePlan
@@ -30,8 +33,8 @@ final readonly class MapperCachePlan
     public function __construct(LinkedMapping $linked, CollectionCachePlan $collections)
     {
         $this->queryRegions = $linked->features->queryRegions;
-        $this->entities = $this->buildEntityCacheConfig($linked);
-        $this->collectionReads = new CollectionCacheReadPlan($collections, array_keys($this->entities));
+        $this->entities = $this->buildEntityCacheConfig($linked, $collections);
+        $this->collectionReads = new CollectionCacheReadPlan($collections, $this->entities);
         $this->entityRegions = self::regions($this->entities);
         $this->collectionRegions = self::regions($this->collectionReads->config);
     }
@@ -63,9 +66,13 @@ final readonly class MapperCachePlan
     }
 
     /** @return array<string, EntityConfig> */
-    private function buildEntityCacheConfig(LinkedMapping $linked): array
+    private function buildEntityCacheConfig(LinkedMapping $linked, CollectionCachePlan $collections): array
     {
         $mapper = $linked->mapper;
+        $sources = [];
+        foreach ($collections->relations as $relation) {
+            $sources[$relation['targetMapId']][$relation['targetSource']] = true;
+        }
         $config = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
             if (!$resultMap->hasCache()) {
@@ -83,6 +90,7 @@ final readonly class MapperCachePlan
             $idColumns = $resultMap->getIdColumns();
             $rootId = $resultMap->getDiscriminatorRootId() ?? $resultMap->getId();
             $versionColumn = $this->resolveResultMapVersionColumn($mapper, $resultMap);
+            $mapId = $resultMap->getId();
 
             $next = [
                 'usage' => $usage,
@@ -90,6 +98,7 @@ final readonly class MapperCachePlan
                 'idColumns' => $idColumns,
                 'discriminatorColumn' => $linked->discriminators[$rootId]->column ?? null,
                 'versionColumn' => $versionColumn,
+                'projections' => self::projections($linked, $resultMap, $sources[$mapId] ?? []),
             ];
             $existing = $config[$type] ?? null;
             if ($existing !== null) {
@@ -128,6 +137,7 @@ final readonly class MapperCachePlan
                     'idColumns' => $existing['idColumns'],
                     'discriminatorColumn' => $existing['discriminatorColumn'] ?? $next['discriminatorColumn'],
                     'versionColumn' => $existing['versionColumn'] ?? $next['versionColumn'],
+                    'projections' => $existing['projections'] + $next['projections'],
                 ];
                 continue;
             }
@@ -135,6 +145,38 @@ final readonly class MapperCachePlan
             $config[$type] = $next;
         }
         return $config;
+    }
+
+    /**
+     * Keep a single eviction key for all readers of an ID. Check the source on the stored row.
+     * @param array<string, true> $sources Collection row sources for this map.
+     * @return array<string, Projection>
+     */
+    private static function projections(LinkedMapping $linked, ResultMapIr $map, array $sources): array
+    {
+        $mapId = $map->getId();
+        $lookup = $linked->lookups[$mapId] ?? null;
+        if ($lookup !== null) {
+            $sources[$lookup->statementId] = true;
+        }
+        if ($sources === []) {
+            return [];
+        }
+        $required = $lookup->required ?? MapColumns::rowNames(
+            $map, $linked->discriminators[$mapId] ?? null, $linked->resultColumns, $linked->queries,
+        );
+        $projections = [];
+        foreach ($sources as $id => $_) {
+            $source = $linked->statements[$id]->statement;
+            $projections[$id] = [
+                'signature' => hash('sha256', serialize([
+                    $linked->symbols->mapper, $mapId, $id, $source->client, $source->profile,
+                    $source->sql, $source->sqlNodes, $required,
+                ])),
+                'required' => array_fill_keys($required, true),
+            ];
+        }
+        return $projections;
     }
 
     private function resolveResultMapVersionColumn(MapperIr $mapper, ResultMapIr $resultMap): ?string

@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Sql;
 
-/** @internal A projection and complete equality predicate on one table. No expressions or joins. */
+/** @internal A simple projection on one table. No computed columns or joins. */
 final readonly class SqlBoundSelect
 {
     /**
      * @param array<string, string>|null $columns Output name to physical column, null for a single star.
-     * @param array<string, string> $predicates Physical column to bound parameter.
+     * @param array<string, string> $predicates Physical column to bound parameter, empty for an unverified filter.
      */
     private function __construct(
         public string $table,
@@ -16,7 +16,7 @@ final readonly class SqlBoundSelect
         public array $predicates,
     ) {}
 
-    public static function parse(string $sql): ?self
+    public static function parse(string $sql, bool $allowOtherFilters = false): ?self
     {
         $tokens = [];
         $from = null;
@@ -61,7 +61,11 @@ final readonly class SqlBoundSelect
 
         $predicates = SqlClauses::boundEqualities(array_slice($tokens, $i + 1), 'AND', $qualifier);
         if ($predicates === null) {
-            return null;
+            if (!$allowOtherFilters || SqlClauses::hasTopLevelSetOperator($sql)) {
+                return null;
+            }
+            // A collection can share the selected columns without inferring keys for writes.
+            $predicates = [];
         }
 
         $columns = $seen = [];

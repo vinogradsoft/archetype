@@ -70,8 +70,8 @@ final class CodegenMixedCollectionCacheTest extends TestCase
   <resultMap id="Tag" type="Test\Integration\MixedCache\Tag"><id property="id" column="id"/></resultMap>
   <resultMap id="Link" type="Test\Integration\MixedCache\Link"><id property="id" column="id"/></resultMap>
   <select id="load" resultMap="Owner">SELECT #{owner} AS id /* owner */</select>
-  <select id="posts" resultMap="Post">SELECT 11 AS id WHERE #{owner} = 1 /* posts */</select>
-  <select id="tags" resultMap="Tag">SELECT 22 AS id WHERE #{owner} = 1 /* tags */</select>
+  <select id="posts" resultMap="Post">SELECT id FROM posts WHERE owner_id = #{owner} /* posts */</select>
+  <select id="tags" resultMap="Tag">SELECT id FROM tags WHERE owner_id = #{owner} /* tags */</select>
   <select id="links" resultMap="Link">SELECT 33 AS id WHERE #{owner} = 1 /* links */</select>
   <select id="postById" resultMap="Post" lookup="cache">SELECT id FROM posts WHERE id = #{id} /* postById */</select>
   <select id="tagById" resultMap="Tag" lookup="cache">SELECT id FROM tags WHERE id = #{id} /* tagById */</select>
@@ -83,10 +83,10 @@ XML);
     public function testOnlyTheAvailableSourcesAreUsedForEachCollection(): void
     {
         $db = new PdoClient(new SqliteAccess([]));
-        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
-        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
-        $db->insert('INSERT INTO posts VALUES (11)');
-        $db->insert('INSERT INTO tags VALUES (22)');
+        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+        $db->insert('INSERT INTO posts VALUES (11, 1)');
+        $db->insert('INSERT INTO tags VALUES (22, 1)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $calls = $evictions = [];

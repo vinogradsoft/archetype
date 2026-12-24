@@ -13,11 +13,7 @@ final class SqlClauses
     public static function isColumn(string $token, bool $qualified = false): bool
     {
         $name = strtoupper($token);
-        return SqlLexer::identifier($name) === $name && ($qualified || !in_array($name, [
-            'NULL', 'TRUE', 'FALSE', 'UNKNOWN', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
-            'LOCALTIME', 'LOCALTIMESTAMP', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP',
-            'USER', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'CURRENT_ROLE', 'CURRENT_CATALOG', 'CURRENT_SCHEMA',
-        ], true));
+        return SqlLexer::identifier($name) === $name && ($qualified || !isset(SqlIdentifiers::BARE_VALUES[$name]));
     }
 
     /**
@@ -203,9 +199,27 @@ final class SqlClauses
      */
     public static function conjunct(string $condition, string $dialect): string
     {
+        self::assertPredicate($condition, $dialect);
         return self::hasDisjunction($condition, $dialect)
             ? self::parenthesize($condition, $dialect)
             : SqlBoundaries::beforeClause($condition, '', $dialect);
+    }
+
+    /**
+     * @internal
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function assertPredicate(string $condition, string $dialect = 'portable'): void
+    {
+        if (preg_match('/\b(?:UNION|INTERSECT|EXCEPT)\b/i', $condition) !== 1) {
+            return;
+        }
+        $modes = $dialect === 'portable' ? SqlLexicalRules::distinctModes($condition, SqlLexicalRules::MODES) : [$dialect];
+        foreach ($modes as $mode) {
+            if (SqlBoundaries::clausePositions($condition, $mode, 'predicate')['setOperator'] !== null) {
+                throw new \InvalidArgumentException('A SQL predicate cannot contain a top-level UNION, INTERSECT or EXCEPT');
+            }
+        }
     }
 
     /**

@@ -5,6 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
@@ -19,6 +20,70 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTextSubstitutionIntegrationTest extends TestCase
 {
+    /** @group security */
+    public function testJoinedIdentifierTextIsValidatedAsOneName(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\JoinedNames" textSubstitution="identifier">
+              <select id="alias" resultType="array">SELECT 1 AS ${left}${right}</select>
+              <select id="suffix" resultType="array">SELECT 1 AS ${left}${right}<if test="apply">name</if></select>
+              <select id="optional" resultType="array">SELECT 1 AS ${left}<if test="apply">${right}</if></select>
+              <select id="listAlias" resultType="array">SELECT 1 AS <foreach collection="pieces">${item}</foreach></select>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $db = new PdoClient(new SqliteAccess([]));
+        $queries = [];
+        $db->setLogger(static function ($kind, $sql) use (&$queries): void { $queries[] = $sql; });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        self::assertSame([['readable' => 1]], $access->alias(left: 'read', right: 'able'));
+        self::assertSame([['username' => 1]], $access->listAlias(['us', 'er', 'name']));
+        self::assertSame([['username' => 1]], $access->suffix(left: 'us', right: 'er', apply: true));
+        foreach ([
+            fn() => $access->alias(left: 'O', right: 'R'),
+            fn() => $access->alias(left: 'N', right: 'ULL'),
+            fn() => $access->suffix(left: 'us', right: 'er', apply: false),
+            fn() => $access->alias(left: 'curr', right: 'ent_role'),
+            fn() => $access->optional(left: 'A', apply: true, right: 'ND'),
+            fn() => $access->listAlias(['U', 'NI', 'ON']),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Accepted a keyword assembled from identifier text');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('Invalid identifier', $error->getMessage());
+            }
+        }
+        self::assertSame(['SELECT 1 AS readable', 'SELECT 1 AS username', 'SELECT 1 AS username'], $queries);
+    }
+
+    /** @group security */
+    public function testUnknownClientDialectProtectsParameterSuffixes(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\PortableSubstitution" textSubstitution="raw">
+              <select id="value" resultType="array">SELECT #{id}${tail} AS v</select>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $db = $this->createMock(Client::class);
+        $db->expects(self::once())->method('select')->with('SELECT :id + 1 AS v', ['id' => 4])->willReturn([['v' => 5]]);
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        self::assertSame([['v' => 5]], $access->value(id: 4, tail: ' + 1'));
+        foreach (['::int', '(arg)', '(1)'] as $suffix) {
+            try {
+                $access->value(id: 4, tail: $suffix);
+                self::fail('Accepted a dialect-dependent suffix');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('parameter', $error->getMessage());
+            }
+        }
+    }
+
     /**
      * @group security
      * @dataProvider targets
@@ -46,7 +111,7 @@ XML), dialect: $dialect);
         });
         self::assertSame([['name' => 'Ada']], $access->byName(id: 1, sort: 'users.name DESC, id'));
         self::assertSame([['SELECT name FROM users WHERE id = :id ORDER BY users.name DESC, id', ['id' => 1]]], $log);
-        foreach (['length(name)', ['name', 'lower(name)'], 'CASE', 'name DESC, id AS k', []] as $sort) {
+        foreach (['length(name)', ['name', 'lower(name)'], 'CASE', 'name DESC, id AS k', 'USER', 'CURRENT_ROLE', []] as $sort) {
             try {
                 $access->byName(id: 1, sort: $sort);
             } catch (\RuntimeException $error) {

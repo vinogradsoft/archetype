@@ -54,9 +54,29 @@ final class IdentityKeyTest extends TestCase
 
     public function testSingleComponentUsesTheScalarKey(): void
     {
-        foreach ([1, -1, '0', '001', 'a:b'] as $value) {
+        foreach ([1, -1, '0', '001'] as $value) {
             self::assertSame((string)$value, IdentityKey::encode($value));
             self::assertSame((string)$value, IdentityKey::encode(['id' => $value]));
+        }
+    }
+
+    /** @group security */
+    public function testScalarAndCompositeKeysUseDisjointEncodings(): void
+    {
+        $composite = IdentityKey::encode(['a:b', "c\0"]);
+        self::assertSame("3:a:b2:c\0", $composite);
+        $id = new class implements \Stringable {
+            public function __toString(): string { return 'a:b'; }
+        };
+        self::assertSame(':a:b', IdentityKey::component($id));
+        self::assertSame($composite, IdentityKey::encode([$id, "c\0"]));
+        foreach ([$composite, ':' . $composite, 'a:b', ':'] as $scalar) {
+            $key = IdentityKey::encode($scalar);
+            self::assertSame(':' . $scalar, $key);
+            self::assertNotSame($composite, $key);
+            self::assertSame($key, IdentityKey::column($scalar));
+            self::assertSame($key, IdentityKey::encode([$scalar]));
+            self::assertSame($key, MapperHelper::buildKey(['id' => $scalar], ['id'], ''));
         }
     }
 

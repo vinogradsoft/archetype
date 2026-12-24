@@ -60,7 +60,7 @@ final class HttpBoundaryTest extends TestCase
 
     public function testInvalidListsAreRejectedByFactoryValidatorAndPolicy(): void
     {
-        foreach ([false, 0, [1], 'api.example.test, bad', ["api.\nexample.test"], ['*']] as $raw) {
+        foreach ([false, 0, [1], 'api.example.test, bad', ["api.\nexample.test"], ['*'], ['-api.test']] as $raw) {
             $config = ['host_allowlist' => $raw] + self::CONFIG;
             self::assertStringStartsWith('host_allowlist', HttpClientPolicy::productionViolation($config));
             $error = $this->failure(fn() => HttpSecurityValidator::normalizeHostAllowlist($raw, 'example'));
@@ -75,6 +75,20 @@ final class HttpBoundaryTest extends TestCase
         self::assertSame('base_uri must include valid host', HttpClientPolicy::productionViolation($config));
     }
 
+    public function testControlPrefixesAreInvalidForBothRequestTypes(): void
+    {
+        $uri = 'https://-api.example.test';
+        foreach ([
+            'base_uri' => ['base_uri' => $uri],
+            'oauth.token_url' => ['oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'token_url' => $uri]],
+        ] as $field => $overrides) {
+            $config = $overrides + self::CONFIG;
+            self::assertSame("{$field} must include valid host", HttpClientPolicy::productionViolation($config));
+            self::assertStringContainsString("{$field} host '-api.example.test' is invalid",
+                $this->failure(fn() => $this->factory()->create('api', $config)));
+        }
+    }
+
     public function testUnlistedHostsHaveTheSameLabelLimitsAsOtherInvalidInput(): void
     {
         $host = implode('.', array_fill(0, 6, str_repeat('a', 50)));
@@ -87,6 +101,7 @@ final class HttpBoundaryTest extends TestCase
             "Http client 'api' host_allowlist contains invalid host '" . substr($host, 0, 256) . "...'",
             $this->failure(fn() => $this->factory()->create('api', $config)),
         );
+        $host = implode('.', array_fill(0, 4, str_repeat('a', 50)));
         foreach (['base_uri', 'oauth.token_url'] as $field) {
             $config = self::CONFIG;
             if ($field === 'base_uri') {
@@ -99,7 +114,7 @@ final class HttpBoundaryTest extends TestCase
                 HttpClientPolicy::productionViolation($config),
             );
             self::assertStringContainsString(
-                "{$field} host '" . substr($host, 0, 256) . "...' is not in host_allowlist",
+                "{$field} host '{$host}' is not in host_allowlist",
                 $this->failure(fn() => $this->factory()->create('api', $config)),
             );
         }

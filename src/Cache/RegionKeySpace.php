@@ -27,7 +27,9 @@ final class RegionKeySpace
             throw new \RuntimeException('Region namespace must not be empty.');
         }
 
-        $this->token = sha1($namespace . "\0" . $kind . "\0" . $regionName);
+        // Entity entries now carry their source projection and use disjoint scalar and tuple IDs.
+        $version = $kind === 'entity' ? "v2\0" : '';
+        $this->token = sha1($version . $namespace . "\0" . $kind . "\0" . $regionName);
     }
 
     /** @internal Empty entries in a mapper's list do not declare a region. */

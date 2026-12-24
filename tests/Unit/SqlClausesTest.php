@@ -11,6 +11,22 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
 {
+    /** @group security */
+    public function testAppendedPredicateCannotStartAnotherSetBranch(): void
+    {
+        $source = 'SELECT id FROM samples';
+        $nested = "kind = 'EXCEPT' OR id IN (SELECT id FROM a UNION SELECT id FROM b)";
+        self::assertSame($source . " WHERE ({$nested})", SqlClauses::appendWhereClause($source, $nested));
+        foreach (['UNION ALL', 'intersect', 'EXCEPT'] as $operator) {
+            try {
+                SqlClauses::appendWhereClause($source, "active OR valid {$operator} SELECT 1");
+                self::fail('Accepted a compound predicate');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('predicate', $error->getMessage());
+            }
+        }
+    }
+
     public static function pageBounds(): iterable
     {
         yield 'both' => ['SELECT id FROM t;', 7, 3, 'SELECT id FROM t LIMIT 7 OFFSET 3', 'sqlite'];

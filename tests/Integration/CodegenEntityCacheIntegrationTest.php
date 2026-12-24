@@ -45,11 +45,11 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertStringContainsString("'discriminatorColumn' => NULL", $mapperCode);
         $this->assertStringContainsString("'versionColumn' => NULL", $mapperCode);
         self::assertStringStartsWith(
-            'private function l2EntityCacheBuildEntry(string $type, string $key, array $row): array',
+            'private function l2EntityCacheBuildEntry(string $type, string $key, string $source, array $row): array',
             $mapper->privateMethod('l2EntityCacheBuildEntry')
         );
         self::assertStringStartsWith(
-            'private function l2EntityCacheReadEntryRow(string $type, string $key, mixed $entry): ?array',
+            'private function l2EntityCacheReadEntryRow(string $type, string $key, ?string $source, mixed $entry): ?array',
             $mapper->privateMethod('l2EntityCacheReadEntryRow')
         );
         foreach (['l2EntityCacheStoreRow', 'l2EntityCacheEvict'] as $method) {
@@ -64,8 +64,8 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $getUserBlock = $mapper->publicMethod('getUser');
         $this->assertStringContainsString('$__lookupKey = \Archetype\Mapper\IdentityKey::component($id);', $getUserBlock);
-        $this->assertStringContainsString('$__cachedRow = $this->l2EntityCacheLoadRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__lookupKey);', $getUserBlock);
-        $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, $row);', $getUserBlock);
+        $this->assertStringContainsString('$__cachedRow = $this->l2EntityCacheLoadRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__lookupKey, \'getUser\');', $getUserBlock);
+        $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, \'getUser\', $row);', $getUserBlock);
 
         $insertGraphBlock = $mapper->publicMethod('insertUserGraph');
         $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $insertGraphBlock);
@@ -228,6 +228,6 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__cacheArg0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key, $__cacheArg0, $__tx): void {', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheRefreshRows = $__tx->getLevel() === 0 ? $this->dataAccess->getUser($__cacheArg0) : [];', $updateSelfBlock);
-        $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrudRw\\\\User\', $__key, $__cacheRefreshRow);', $updateSelfBlock);
+        $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrudRw\\\\User\', $__key, \'getUser\', $__cacheRefreshRow);', $updateSelfBlock);
     }
 }

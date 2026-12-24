@@ -331,6 +331,7 @@ final class WriteStateRenderer
             }
             $argsList = implode(', ', $argVars);
             $methodName = $refreshPlan->statementId;
+            $sourceId = var_export($methodName, true);
             $valid = LookupRowRenderer::canHydrate($refreshPlan, '$__cacheRefreshRows', '$__cacheRefreshRow', $argVars);
             $action = [
                 'try {',
@@ -339,7 +340,7 @@ final class WriteStateRenderer
                 "    \$__cacheRefreshRows = \$__tx->getLevel() === 0 ? \$this->dataAccess->{$methodName}({$argsList}) : [];",
                 '    $__cacheRefreshRow = $__cacheRefreshRows[0] ?? null;',
                 "    if ({$valid}) {",
-                "        \$this->l2EntityCacheStoreRow({$identityTypeLiteral}, {$keyExpr}, \$__cacheRefreshRow);",
+                "        \$this->l2EntityCacheStoreRow({$identityTypeLiteral}, {$keyExpr}, {$sourceId}, \$__cacheRefreshRow);",
                 '    } else {',
                 "        \$this->l2EntityCacheEvict({$identityTypeLiteral}, {$keyExpr});",
                 '    }',

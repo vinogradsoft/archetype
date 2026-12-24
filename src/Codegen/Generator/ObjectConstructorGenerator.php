@@ -381,9 +381,6 @@ PHP;
                 }
                 $conversions[] = '}';
             }
-            if ($access->preserveIdentity) {
-                $conversions[] = "\$original_{$property} = {$value};";
-            }
             if ($field->isRequired()) {
                 $conversions[] = "if ({$value} === null) {";
                 $conversions[] = "    throw new \\RuntimeException('Missing required field: {$property}');";
@@ -420,12 +417,14 @@ PHP;
     {
         $map = $plan->map;
         $lines = [];
-        foreach ($map->getIdProperties() as $property) {
+        $columns = $map->getIdColumns();
+        foreach ($map->getIdProperties() as $index => $property) {
             if (!$plan->properties[$property]->checkIdentity
                 && !($constructing && in_array($property, $plan->constructor ?? [], true))) {
                 continue;
             }
-            $value = $plan->properties[$property]->preserveIdentity ? '$original_' . $property : $this->fieldValueVar($property);
+            // A constructor or setter can mutate even a value object that was passed by value.
+            $value = '$row[$prefix . ' . var_export($columns[$index], true) . ']';
             $actual = $this->access->renderIdentityRead($map, '$obj', $property);
             array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
         }

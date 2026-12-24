@@ -8,6 +8,16 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlBoundSelectTest extends TestCase
 {
+    public function testACollectionCanVerifyItsProjectionIndependentlyOfItsFilter(): void
+    {
+        $sql = 'SELECT id, display AS label FROM records WHERE group_id = :owner AND display IS NOT NULL';
+        self::assertNull(SqlBoundSelect::parse($sql));
+        $read = SqlBoundSelect::parse($sql, allowOtherFilters: true);
+        self::assertSame(['id' => 'id', 'label' => 'display'], $read->columns);
+        self::assertSame([], $read->predicates);
+        self::assertNull(SqlBoundSelect::parse($sql . ' UNION SELECT 1, 2', allowOtherFilters: true));
+    }
+
     public function testCapturesTheOriginalSpellingAndIgnoresOrdinaryComments(): void
     {
         $read = SqlBoundSelect::parse(<<<'SQL'

@@ -7,6 +7,15 @@ final class SqlIdentifiers
 {
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
 
+    /** @internal SQL values with the lexical shape of an unquoted name. */
+    public const array BARE_VALUES = [
+        'NULL' => true, 'TRUE' => true, 'FALSE' => true, 'UNKNOWN' => true,
+        'CURRENT_DATE' => true, 'CURRENT_TIME' => true, 'CURRENT_TIMESTAMP' => true,
+        'LOCALTIME' => true, 'LOCALTIMESTAMP' => true, 'UTC_DATE' => true, 'UTC_TIME' => true, 'UTC_TIMESTAMP' => true,
+        'USER' => true, 'CURRENT_USER' => true, 'SESSION_USER' => true, 'SYSTEM_USER' => true,
+        'CURRENT_ROLE' => true, 'CURRENT_CATALOG' => true, 'CURRENT_SCHEMA' => true,
+    ];
+
     /** @internal Strip the qualifier of an unquoted mapper column, e.g. tasks.org_id. */
     public static function unqualifiedColumn(string $column): string
     {
@@ -43,10 +52,26 @@ final class SqlIdentifiers
         if (strlen($name) > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH) {
             throw self::invalidIdentifierListException($name);
         }
-        foreach (explode('.', $name) as $part) {
-            self::assertName($part);
+        foreach (explode('.', $name) as $i => $part) {
+            self::assertName($part, qualified: $i !== 0);
         }
         return $name;
+    }
+
+    /** @internal Validate the complete word spanning this boundary and return its end offset. */
+    public static function joinedNameEnd(string $sql, int $offset): int
+    {
+        if ($offset === 0 || !isset($sql[$offset]) || !str_contains(SqlLexer::IDENTIFIER_CHARS, $sql[$offset - 1])
+            || !str_contains(SqlLexer::IDENTIFIER_CHARS, $sql[$offset])) {
+            return $offset;
+        }
+        $start = $offset - 1;
+        while ($start > 0 && str_contains(SqlLexer::IDENTIFIER_CHARS, $sql[$start - 1])) {
+            --$start;
+        }
+        $end = $offset + strspn($sql, SqlLexer::IDENTIFIER_CHARS, $offset);
+        self::assertName(substr($sql, $start, $end - $start), qualified: $start > 0 && $sql[$start - 1] === '.');
+        return $end;
     }
 
     /** @param string|\Stringable|array<array-key, string|\Stringable> $value */
@@ -159,19 +184,19 @@ final class SqlIdentifiers
         return $list;
     }
 
-    private static function assertName(string $name): void
+    private static function assertName(string $name, bool $qualified = false): void
     {
-        if ($name === '' || !str_contains(SqlLexer::IDENTIFIER_START, $name[0])
+        $upper = strtoupper($name);
+        if ($name === '' || strlen($name) > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH
+            || !str_contains(SqlLexer::IDENTIFIER_START, $name[0])
             || strspn($name, SqlLexer::IDENTIFIER_CHARS) !== strlen($name)
-            || in_array(strtoupper($name), [
+            || (!$qualified && isset(self::BARE_VALUES[$upper])) || in_array($upper, [
                 'AND', 'OR', 'XOR', 'NOT', 'IS', 'IN', 'LIKE', 'ILIKE', 'BETWEEN', 'EXISTS', 'REGEXP', 'RLIKE',
-                'GLOB', 'MATCH', 'ESCAPE', 'COLLATE', 'DIV', 'MOD', 'ANY', 'SOME', 'ALL', 'DISTINCT',
+                'ISNULL', 'NOTNULL', 'GLOB', 'MATCH', 'ESCAPE', 'COLLATE', 'DIV', 'MOD', 'ANY', 'SOME', 'ALL', 'DISTINCT',
                 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AS', 'ASC', 'DESC', 'NULLS', 'FIRST', 'LAST',
                 'SELECT', 'FROM', 'WHERE', 'JOIN', 'ON', 'USING', 'GROUP', 'BY', 'HAVING', 'ORDER',
                 'UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'WITH', 'INTO',
                 'INSERT', 'UPDATE', 'SET', 'DELETE', 'RETURNING', 'VALUES', 'DEFAULT', 'TABLE',
-                'TRUE', 'FALSE', 'NULL', 'UNKNOWN', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
-                'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'LOCALTIME', 'LOCALTIMESTAMP',
             ], true)) {
             throw self::invalidIdentifierListException($name);
         }

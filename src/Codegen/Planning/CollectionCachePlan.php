@@ -13,7 +13,7 @@ use Archetype\Codegen\Ir\StatementIr;
  *     relationId:string, usage:string, region:string, client:string, idColumns:string[], ownerType:string, targetType:string,
  *     paramOrder:string[], paramColumns:array<string,string>,
  *     ownerProperties:?array<string,string>, ownerLookup:?PrimaryKeyLookup,
- *     targetProperties:?array<string,string>, targetLookup:?PrimaryKeyLookup, targetColumns:list<string>,
+ *     targetProperties:?array<string,string>, targetLookup:?PrimaryKeyLookup, targetMapId:string, targetSource:string,
  *     targetKeyColumns:?array<string,string>, targetKeyAliases:?array<string,string>
  * }
  * @phpstan-type CrudBinding array{relationId:string, mapId:string}

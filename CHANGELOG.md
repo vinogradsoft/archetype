@@ -147,6 +147,11 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 
 ### Fixed
 
+- **Regenerate mapper, data access and object constructor classes together.** [Object IDs](docs/en/mapping.md#preserve-the-identity-of-a-row) must preserve the database key through conversion and assignment. Single IDs containing `:` now have distinct keys from composite IDs. `clearManagedState()` forgets which fields were loaded before an object was detached.
+- [L2 entity reads](docs/en/runtime.md#declare-a-row-lookup-for-l2) now verify the source projection and all required columns. The built-in entity regions use a new key space. Clear affected entity and collection regions when upgrading.
+- [Object parameters](docs/en/mapping.md#bind-an-object-for-a-write) inherit default `propertyMap` conversions from parent classes and interfaces, including for `foreach` and bulk items. Ambiguous inherited maps report an error.
+- SQL filters reject top-level set operators in predicates. [Text substitutions](docs/en/mapping.md) check bare SQL values and words assembled from adjacent identifier fragments. With an unknown dialect, parameter boundaries follow SQLite's suffix rules.
+- [HTTP and OAuth endpoints](docs/en/runtime.md#address-selection-for-api-and-oauth) reject invalid host labels, including a leading or trailing hyphen, before DNS resolution or address pinning.
 - `UnitOfWork::flush()` now accepts unchanged object IDs converted to SQL parameters. Managed single writes check the input to the [key conversion](docs/en/mapping.md#bind-an-object-for-a-write) and still reject a substituted key before SQL. Regenerate mapper and data access classes together.
 - Cycles in owned relations now point to the closing property in the original XML, including after a merge.
 
