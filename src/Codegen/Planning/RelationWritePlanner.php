@@ -237,74 +237,14 @@ final readonly class RelationWritePlanner
         bool $ownerOnly = false,
     ): RelationWriteStep {
         $statement = $this->statement($id, $kind);
-        $signature = $statement->signature
-            ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$id}'");
-        $ownerType = $this->linked->resultColumns[$owner->getId()]->type;
         // An owner-only predicate still needs its target for eviction, never for argument binding.
-        $childMap = $ownerOnly ? null : $target?->map;
-        $childType = $childMap !== null ? $this->linked->resultColumns[$childMap->getId()]->type : null;
-        $ownerParam = $childParam = null;
-        foreach ($signature->parameters as $name => $type) {
-            $class = $type->className();
-            if ($class === null) {
-                continue;
-            }
-            if ($class === $ownerType) {
-                if ($ownerParam !== null) {
-                    throw new \RuntimeException("Multiple owner params in statement '{$id}'");
-                }
-                $ownerParam = $name;
-            } elseif ($class === $childType) {
-                if ($childParam !== null) {
-                    throw new \RuntimeException("Multiple child params in statement '{$id}'");
-                }
-                $childParam = $name;
-            } else {
-                throw new \RuntimeException("Unsupported param type '{$class}' in statement '{$id}'");
-            }
-        }
-
-        $write = $this->linked->statements[$id]->writeMap;
-        $columns = $write->properties ?? [];
-        $writeOwner = $this->linked->writeFor($statement->id, $owner) !== null;
-        $writeChild = $childMap !== null && $this->linked->writeFor($statement->id, $childMap) !== null;
-        $shared = $writeOwner && $writeChild;
-        if ($shared) {
-            $writeOwner = $statement->write->writeParam === $ownerParam;
-            $writeChild = !$writeOwner && $statement->write->writeParam === $childParam;
-        }
-
-        $policy = GraphPolicyPlan::plan($this->linked, $owner, $statement, $this->queries[$id], relation: true, child: $childMap);
+        $inputs = $this->linked->relationArguments($owner, $statement, $ownerOnly ? null : $relation);
+        $policy = GraphPolicyPlan::plan($this->linked, $owner, $statement, $this->queries[$id], $inputs);
         $arguments = [];
-        $needsChild = false;
         foreach ($statement->getParamOrder() as $param) {
-            if (isset($policy->arguments[$param])) {
-                $arguments[$param] = $policy->arguments[$param];
-                continue;
-            }
-            $property = null;
-            if ($param === $ownerParam || $param === $childParam) {
-                $child = $param === $childParam;
-            } else {
-                $onOwner = $owner->findField($param) !== null;
-                $onChild = $childMap?->findField($param) !== null;
-                if ($onOwner !== $onChild) {
-                    $child = $onChild;
-                    $property = $param;
-                } elseif (isset($columns[$param]) && ($writeOwner || $writeChild)) {
-                    $child = $writeChild;
-                    $property = $columns[$param];
-                } elseif (isset($columns[$param]) && $shared) {
-                    throw new \RuntimeException("writeMap '{$write->map->getId()}' is ambiguous for statement '{$id}'");
-                } elseif ($onOwner) {
-                    throw new \RuntimeException("Ambiguous param '{$param}' for statement '{$id}'");
-                } else {
-                    throw new \RuntimeException("Cannot map param '{$param}' for statement '{$id}'");
-                }
-            }
-            $arguments[$param] = ['child' => $child, 'property' => $property];
-            $needsChild = $needsChild || $child;
+            $arguments[$param] = $policy->arguments[$param] ?? $inputs->arguments[$param];
         }
+        $needsChild = $inputs->children !== [];
         $snapshot = match (true) {
             !$evict || $target === null || $target->map->getIdProperties() === [] => SnapshotAction::NONE,
             $needsChild => SnapshotAction::EVICT,

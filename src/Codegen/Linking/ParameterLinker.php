@@ -73,7 +73,7 @@ final class ParameterLinker
             if ($property !== null || $objects === []) {
                 $where = match ($context) {
                     'SQL placeholder' => 'method ' . $this->statement->id,
-                    'selectKey placeholder' => 'selectKey',
+                    'selectKey placeholder' => "selectKey in insert '{$this->statement->id}'",
                     default => $context,
                 };
                 throw new MappingException("Unknown parameter '{$root}' for {$where} in {$interface}");

@@ -20,6 +20,8 @@ final readonly class MapperFeatures
     public array $relationMaps;
     /** @var array<string, true> Selects managing entities in the identity map. */
     public array $trackedSelects;
+    /** @var array<string, list<string>> Tracked SELECTs by result map, independent of lookup. */
+    public array $trackedSelectsByMap;
     /** @var array<string, ResultMapIr> Identity types that explicit SQL mutations may invalidate. */
     public array $lookupWriteTargets;
     /** @var list<string> */
@@ -35,7 +37,7 @@ final readonly class MapperFeatures
      */
     public function __construct(MapperIr $mapper, array $queries, array $discriminators)
     {
-        $regions = $secondary = $tracked = $targets = [];
+        $regions = $secondary = $tracked = $reads = $targets = [];
         $cache = $writes = $transactions = false;
         foreach ($mapper->getStatements() as $statement) {
             $region = $statement->select?->resultCacheRegion;
@@ -55,6 +57,7 @@ final readonly class MapperFeatures
             }
             if (!$statement->select->readOnly && !$statement->select->noIdentity && $statement->getReturnType() !== 'void') {
                 $tracked[$statement->id] = true;
+                $reads[$map->getId()][] = $statement->id;
             }
         }
 
@@ -110,6 +113,7 @@ final readonly class MapperFeatures
         $this->depthSelects = $bounded === [] ? [] : self::depthSelects($mapper, $queries, $joined, $parents, $bounded);
         $this->collectionSelects = $collections;
         $this->trackedSelects = $tracked;
+        $this->trackedSelectsByMap = $reads;
         $this->lookupWriteTargets = $writes ? $targets : [];
         $this->queryRegions = $regions;
         $this->mappedCache = $cache;

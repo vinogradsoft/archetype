@@ -65,10 +65,11 @@ final class SqlLexer
             }
             $ch = $sql[$i];
 
-            // Clause validation can run before the dialect-specific replacement of
-            // #{user.id}. Neither the marker nor a member named "union" is SQL.
+            // Clause and target checks can precede dialect specialization. A bound
+            // value such as #{item.where} is one operand even in MySQL hash syntax.
             if (($ch === '#' || $ch === '$') && ($sql[$i + 1] ?? '') === '{'
-                && ($mode === SqlScan::Tokens || ($ch === '$' && $mode === SqlScan::TextParameters))
+                && ($mode === SqlScan::Tokens || ($ch === '#' && $mode === SqlScan::Dml)
+                    || ($ch === '$' && $mode === SqlScan::TextParameters))
                 && preg_match('/\G[#$]\{(' . self::PLACEHOLDER_NAME . ')\}/', $sql, $match, offset: $i) === 1) {
                 if ($mode === SqlScan::TextParameters) {
                     yield $i => $match[1];

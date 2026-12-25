@@ -3,7 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
-/** @internal A shallow clone preserves the write queue without copying entities. */
+/**
+ * @internal A shallow clone preserves the write queue without copying entities.
+ * @phpstan-import-type ChangeGroup from WriteGraphMapper
+ */
 final class PendingChanges
 {
     /** @var array<string, WriteContext> Indexed by the same identity key as the operation. */
@@ -76,13 +79,17 @@ final class PendingChanges
         }
     }
 
-    /** @param array<string, bool>|null $fields */
+    /**
+     * @param array<string, bool>|null $fields
+     * @param array<string, ChangeGroup> $groups
+     */
     public function queueUpdate(
         object $entity,
         string $key,
         ?WriteContext $write,
         ?array $fields = null,
         bool $explicit = false,
+        array $groups = [],
     ): void {
         self::assertSameInstance($this->scheduled($key), $entity);
         if (isset($this->removedObjects[$key])) {
@@ -108,11 +115,30 @@ final class PendingChanges
         }
         $this->dirtyObjects[$key] = $entity;
         if ($fields !== null) {
-            $this->dirtyFields[$key] = ($this->dirtyFields[$key] ?? []) + $fields;
+            $fields = ($this->dirtyFields[$key] ?? []) + $fields;
+            if ($groups !== [] && !$explicit && !isset($this->dirtyFieldsExplicit[$key])) {
+                $fields = self::omitCoveredGuards($fields, $groups);
+            }
+            $this->dirtyFields[$key] = $fields;
         }
         if ($explicit) {
             $this->dirtyFieldsExplicit[$key] = true;
         }
+    }
+
+    /**
+     * A later markDirty() can select a group containing an earlier single assignment.
+     * @param array<string, bool> $fields
+     * @param array<string, ChangeGroup> $groups
+     * @return array<string, bool>
+     */
+    public static function omitCoveredGuards(array $fields, array $groups): array
+    {
+        $covered = [];
+        foreach ($fields as $guard => $_) {
+            $covered += $groups[$guard]['covered'] ?? [];
+        }
+        return $covered === [] ? $fields : array_diff_key($fields, $covered);
     }
 
     public function queueRemoval(object $entity, string $key, ?string $id, ?WriteContext $write): void

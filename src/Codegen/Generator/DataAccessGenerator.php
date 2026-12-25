@@ -387,7 +387,12 @@ PHP;
         );
         [$lines, $bind] = $this->sql->render($statement, $plan, $context);
         $client = var_export($statement->client, true);
-        array_unshift($lines, "{$context->client} = \$this->clientRegistry->get({$client});");
+        $connection = "\$this->clientRegistry->get({$client})";
+        $key = $statement->insert->selectKey;
+        if ($key->scope !== null || $key->dialects !== []) {
+            $connection = "\\Archetype\\Database\\ReadWriteSplitClient::primaryOf({$connection})";
+        }
+        array_unshift($lines, "{$context->client} = {$connection};");
         if ($bind === $context->bind) {
             $bind = "{$bind} !== [] ? {$bind} : null";
         }
@@ -417,6 +422,11 @@ PHP;
         }
         if (!$statement instanceof CompiledDml) {
             return $lines;
+        }
+        $keyDialects = $statement->insert->selectKey->dialects ?? [];
+        if ($keyDialects !== [] && $this->context->mapping->dialect === null) {
+            $allowed = PhpLiteral::renderStringList($keyDialects);
+            $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertSelectKeyDialect({$client}, {$allowed}, {$contextExpr});";
         }
         if ($statement->bulkParam !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_BULK, {$contextExpr});";

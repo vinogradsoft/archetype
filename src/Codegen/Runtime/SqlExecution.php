@@ -11,6 +11,18 @@ use Archetype\Sql\SqlClauses;
 
 final class SqlExecution
 {
+    /** @param list<string> $dialects */
+    public static function assertSelectKeyDialect(Client $client, array $dialects, string $context): void
+    {
+        $dialect = $client instanceof ProviderCapabilitiesProvider ? $client->providerCapabilities()->dialect : null;
+        if ($dialect === null || !in_array($dialect->value, $dialects, true)) {
+            $actual = $dialect->value ?? 'unknown';
+            throw new \RuntimeException(
+                "selectKey for {$context} requires " . implode(' or ', $dialects) . " connection syntax, got '{$actual}'."
+            );
+        }
+    }
+
     /**
      * Runtime capability guard. No-op for legacy/custom clients that do not expose capabilities.
      */

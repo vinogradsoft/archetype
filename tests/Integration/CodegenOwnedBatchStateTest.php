@@ -416,15 +416,21 @@ final class CodegenOwnedBatchStateTest extends TestCase
 
     public static function detectedChanges(): iterable
     {
-        yield 'name saved by batch' => [false];
-        yield 'pending team change also needs an update' => [true];
+        yield 'name saved by batch' => [false, false];
+        yield 'pending team change also needs an update' => [true, false];
+        yield 'name saved by batch with swapped guards' => [false, true];
+        yield 'remaining team change uses the name guard' => [true, true];
     }
 
     /** @dataProvider detectedChanges */
-    public function testFlushDoesNotWriteTheSameColumnAgainAfterACascade(bool $move): void
+    public function testFlushDoesNotWriteTheSameColumnAgainAfterACascade(bool $move, bool $swapped): void
     {
         $this->trackRenames();
-        $member = $this->mapper->find(1);
+        $mapper = $swapped ? $this->generate(strtr(self::XML, [
+            'classPrefix="Teams"' => 'classPrefix="SwappedTeams"',
+            'fields.teamId' => 'fields.name', 'fields.name' => 'fields.teamId',
+        ])) : $this->mapper;
+        $member = $mapper->find(1);
         $member->name = 'renamed';
         if ($move) {
             $member->teamId = 11;

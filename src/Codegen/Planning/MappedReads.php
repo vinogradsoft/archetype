@@ -119,8 +119,10 @@ final class MappedReads
                     if ($step->policy?->tenant !== null) {
                         $this->add($map, $step->policy->tenant);
                     }
-                    if ($step->needsChild && $step->policy?->childTenant !== null) {
-                        $this->add($step->target->map, $step->policy->childTenant);
+                    foreach ($step->policy->childTenants ?? [] as [$child, $path]) {
+                        if ($path !== null) {
+                            $this->add($child, $path);
+                        }
                     }
                     foreach ($step->arguments as $argument) {
                         if (is_array($argument) && $argument['property'] !== null) {

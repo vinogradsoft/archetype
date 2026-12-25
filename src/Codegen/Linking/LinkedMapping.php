@@ -7,6 +7,7 @@ use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Analysis\MapperFeatures;
 use Archetype\Codegen\Analysis\PrimaryKeyLookup;
+use Archetype\Codegen\Analysis\RelationArguments;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Analysis\StatementAnalyzer;
 use Archetype\Codegen\Analysis\WriteGraph;
@@ -72,15 +73,46 @@ final readonly class LinkedMapping
         return $write !== null && $write->type === $this->resultColumns[$map->getId()]->type ? $write : null;
     }
 
+    public function relationArguments(ResultMapIr $owner, StatementIr $statement, ?RelationMapIr $relation): RelationArguments
+    {
+        $targets = $relation === null ? [] : $this->graph->targets($owner, $relation);
+        return new RelationArguments($owner, $targets, $statement, $this->statements[$statement->id]->writeMap);
+    }
+
     /**
-     * Both maps can name the same column. Keep both sources until validation has proved they agree.
+     * Resolve a configured column independently of whether the statement enables the policy.
+     * Keep both sources until validation has proved they agree.
+     * @return \Generator<int, array{string, string, MapColumns<ResultMapIr>|MapColumns<WriteMapIr>}>
+     */
+    public function policyColumnBindings(
+        ResultMapIr $map,
+        string $statementId,
+        string $column,
+        ?string $fallback = null,
+        bool $useWriteMap = true,
+    ): \Generator
+    {
+        $read = $this->resultColumns[$map->getId()];
+        $write = $useWriteMap ? $this->writeFor($statementId, $map) : null;
+        $key = MapColumns::policyKey($column);
+        foreach ([$read, $write] as $source) {
+            foreach ($source->policyPaths[$key] ?? [] as $path) {
+                yield [$key, $path, $source];
+            }
+        }
+        if ($fallback !== null && !isset($read->policyPaths[$key]) && !isset($write->policyPaths[$key])
+            && $map->findField($fallback) !== null) {
+            yield [$key, $fallback, $read];
+        }
+    }
+
+    /**
      * Relations pass the author to SQL but only check the tenant on each object.
      * @return \Generator<'tenant'|'creator'|'editor', array{string, string, MapColumns<ResultMapIr>|MapColumns<WriteMapIr>}>
      */
-    public function policyBindings(ResultMapIr $map, StatementIr $statement, bool $relation = false): \Generator
-    {
-        $read = $this->resultColumns[$map->getId()];
-        $write = $this->writeFor($statement->id, $map);
+    public function policyBindings(
+        ResultMapIr $map, StatementIr $statement, bool $relation = false, bool $useWriteMap = true,
+    ): \Generator {
         // A scoped DELETE reads the tenant, so its fallback must also be distinct from audit fields.
         $audit = !$relation && ($statement->kind !== StatementIr::KIND_DELETE || $statement->tenantColumn !== null);
         foreach ([
@@ -91,26 +123,19 @@ final readonly class LinkedMapping
             if ($column === null) {
                 continue;
             }
-            $key = MapColumns::policyKey($column);
-            foreach ([$read, $write] as $source) {
-                foreach ($source->policyPaths[$key] ?? [] as $path) {
-                    yield $role => [$key, $path, $source];
-                }
-            }
-            if ($role === 'tenant' && !isset($read->policyPaths[$key]) && !isset($write->policyPaths[$key])) {
-                $param = $statement->tenantParam;
-                if ($param !== null && $map->findField($param) !== null) {
-                    yield $role => [$key, $param, $read];
-                }
+            $fallback = $role === 'tenant' ? $statement->tenantParam : null;
+            foreach ($this->policyColumnBindings($map, $statement->id, $column, $fallback, $useWriteMap) as $binding) {
+                yield $role => $binding;
             }
         }
     }
 
     /** @return array{tenant?: string, creator?: string, editor?: string} One path per role after validation. */
-    public function policyFields(ResultMapIr $map, StatementIr $statement, bool $relation = false): array
-    {
+    public function policyFields(
+        ResultMapIr $map, StatementIr $statement, bool $relation = false, bool $useWriteMap = true,
+    ): array {
         $fields = [];
-        foreach ($this->policyBindings($map, $statement, $relation) as $role => [, $path]) {
+        foreach ($this->policyBindings($map, $statement, $relation, $useWriteMap) as $role => [, $path]) {
             $fields[$role] = $path;
         }
         return $fields;

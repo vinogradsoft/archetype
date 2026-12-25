@@ -387,7 +387,7 @@ final class WriteOperationPlannerTest extends TestCase
         $map = new ResultMapIr('ProjectMap', $step->target->map->getType());
         $unkeyed = OwnedBatchPlanner::plan(
             $step->relation, new RelationWriteTarget($map, [$map->getType()], null), OwnedAction::Insert,
-            $mapping->mapper->getStatement($step->statementId), new UpdateFieldPlan([], [], [], [], null, null), $step->method,
+            $mapping->mapper->getStatement($step->statementId), new UpdateFieldPlan([], [], [], [], null, null, [], null), $step->method,
         );
         self::assertSame('insertProjectsBatch', $unkeyed->statementId);
         self::assertSame(SnapshotAction::NONE, $unkeyed->snapshot);

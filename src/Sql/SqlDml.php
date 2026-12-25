@@ -25,7 +25,7 @@ final readonly class SqlDml
     ) {}
 
     // A physical lookup can only address the simple names accepted by the read planner.
-    public function simpleTable(): ?string
+    public function simpleTable(bool $foldUnquoted = false): ?string
     {
         $parts = [];
         foreach ([$this->schema, $this->table] as $name) {
@@ -35,7 +35,8 @@ final readonly class SqlDml
             if (SqlLexer::identifier(strtoupper($name)) === null) {
                 return null;
             }
-            $parts[] = SqlIdentifiers::unquoteName($name);
+            $plain = SqlIdentifiers::unquoteName($name);
+            $parts[] = $foldUnquoted && $plain === $name ? strtolower($plain) : $plain;
         }
         return implode('.', $parts);
     }

@@ -33,7 +33,7 @@ final class MapperLinker
             }
             $results = $this->columns($mapper, $mapper->getResultMaps(), $policyColumns);
             $writes = $this->columns($mapper, $mapper->getWriteMaps(), $policyColumns);
-            $statements = (new StatementLinker($results, $writes))->link($mapper);
+            $statements = (new StatementLinker($results, $writes, $dialect))->link($mapper);
         } finally {
             $mapper->seal();
         }

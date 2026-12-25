@@ -324,7 +324,10 @@ final class FlushExecutor
                         continue;
                     }
                     if ($fields !== null) {
-                        $fields = $remaining;
+                        $selection = $mapper::CHANGE_MASKS[$entity::class] ?? null;
+                        $fields = $selection === null ? $remaining : PendingChanges::omitCoveredGuards(
+                            $this->queue->selectGuards($entity, $remaining, $selection), $selection['groups'],
+                        );
                     }
                 }
             }

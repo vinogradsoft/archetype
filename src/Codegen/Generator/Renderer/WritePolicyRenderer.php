@@ -15,6 +15,7 @@ use Archetype\Codegen\Planning\LinkUpdateStep;
 use Archetype\Codegen\Planning\MapWritePlan;
 use Archetype\Codegen\Planning\OwnedChildWriteStep;
 use Archetype\Codegen\Planning\RelationWriteStep;
+use Archetype\Codegen\Planning\RelationWriteTarget;
 use Archetype\Codegen\Planning\SnapshotAction;
 
 /** @internal Check the whole queue before DML and guard each public graph entry independently. */
@@ -214,9 +215,7 @@ PHP;
                     array_push($nested, ...$check);
                     continue;
                 }
-                if ($step->policy->childTenant !== null) {
-                    $check[] = $this->tenantCheck($state, $step->target->map, '$__child', $step->policy->childTenant);
-                }
+                array_push($check, ...$this->childTenants($state, $step, '$__child', preflight: true));
             } else {
                 continue;
             }
@@ -245,11 +244,69 @@ PHP;
         return $lines;
     }
 
+    /** @return list<string> */
+    public function renderChildGuard(
+        RelationMapIr $relation,
+        RelationWriteTarget $target,
+        string $child,
+        string $pad = '',
+    ): array {
+        $types = array_map(static fn(string $type): string => '\\' . $type . '::class', $target->types);
+        $invalid = count($types) === 1
+            ? "{$child}::class !== {$types[0]}"
+            : "!in_array({$child}::class, [" . implode(', ', $types) . '], true)';
+        $lines = [];
+        $branch = 'if';
+        if ($target->lazyKey !== null) {
+            $proxy = '\\' . $this->context->mapping->lazy[$target->lazyKey]->proxyClass;
+            $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
+            $lines[] = "{$pad}    {$child}->__lazyLoad();";
+            $branch = '} elseif';
+        }
+        $lines[] = "{$pad}{$branch} (!is_object({$child}) || {$invalid}) {";
+        $lines[] = "{$pad}    throw new \\UnexpectedValueException('Invalid child for {$relation->getProperty()}');";
+        $lines[] = "{$pad}}";
+        return $lines;
+    }
+
+    /** @return list<string> Select the same mapped read during preflight and immediately before DML. */
+    public function childTenants(
+        WriteStateRenderer $state,
+        RelationWriteStep $step,
+        string $child,
+        bool $preflight = false,
+    ): array {
+        $children = $step->policy->childTenants ?? [];
+        if ($children === []) {
+            return [];
+        }
+        if (count($children) === 1) {
+            $lines = $preflight ? $this->renderChildGuard($step->relation, $step->target, $child) : [];
+            [$map, $path] = reset($children);
+            if ($path !== null) {
+                $lines[] = $this->tenantCheck($state, $map, $child, $path) . ';';
+            }
+            return $lines;
+        }
+
+        // A lazy association has a single target. Discriminated relations accept exact classes only.
+        $typeExpr = $preflight ? "is_object({$child}) ? {$child}::class : null" : "{$child}::class";
+        $lines = ["match ({$typeExpr}) {"];
+        foreach ($children as $type => [$map, $path]) {
+            $check = $path === null ? 'null' : $this->tenantCheck($state, $map, $child, $path);
+            $lines[] = "    \\{$type}::class => {$check},";
+        }
+        $property = $step->relation->getProperty();
+        $lines[] = "    default => throw new \\UnexpectedValueException('Invalid child for {$property}'),";
+        $lines[] = '};';
+        return $lines;
+    }
+
     private function tenantCheck(WriteStateRenderer $state, ResultMapIr $map, string $object, string $property): string
     {
         $read = $state->renderReadExpr($map, $object, $property);
         $required = in_array($property, $map->getIdProperties(), true) ? ', required: true' : '';
-        return "\$write->checkTenant({$read}{$required});";
+        return "\$write->checkTenant({$read}{$required})";
     }
 
     /** @return list<string> */
@@ -272,7 +329,7 @@ PHP;
             $lines[] = '}';
         }
         if ($policy->tenant !== null) {
-            $lines[] = $this->tenantCheck($state, $map, '$entity', $policy->tenant);
+            $lines[] = $this->tenantCheck($state, $map, '$entity', $policy->tenant) . ';';
         }
         return $lines;
     }

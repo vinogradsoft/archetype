@@ -80,8 +80,10 @@ final readonly class ParameterBindingPlanner
                 if ($column !== null) {
                     throw PropertyPlanException::input($writeMap->map, $property, $statement, $path, $mapped, $error);
                 }
+                $context = in_array($path, $statement->insert->selectKey->inputs->params ?? [], true)
+                    ? 'selectKey in insert ' : '';
                 throw new StatementPlanException(
-                    $statement, "Invalid input '{$path}' for '{$statement->id}': " . $error->getMessage(), $error,
+                    $statement, "Invalid input '{$path}' for {$context}'{$statement->id}': " . $error->getMessage(), $error,
                 );
             }
             if ($column !== null) {

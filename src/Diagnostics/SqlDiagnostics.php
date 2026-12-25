@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Planning\CompiledDml;
+use Archetype\Codegen\Runtime\SqlExecution;
 use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 
@@ -43,6 +45,10 @@ final class SqlDiagnostics
                         continue;
                     }
                     $dialect = StatementSql::clientDialect($client, $name, $target);
+                    $allowed = $statement instanceof CompiledDml ? ($statement->insert->selectKey->dialects ?? []) : [];
+                    if ($target === null && $allowed !== []) {
+                        SqlExecution::assertSelectKeyDialect($client, $allowed, "insert {$statement->id}");
+                    }
                 } catch (\Throwable $error) {
                     $errors[] = $label . $error->getMessage();
                     if ($strict) {

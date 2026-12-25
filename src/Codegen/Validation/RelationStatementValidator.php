@@ -211,6 +211,7 @@ final class RelationStatementValidator
                         );
                     }
                     $this->validateBatchParameter($mapper, $statement, $param, $operation);
+                    OwnedBatchPolicyValidator::validate($linked, $resultMap, $relation, $operation, $statement);
                 }
             }
         }

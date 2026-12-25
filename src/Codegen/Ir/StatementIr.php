@@ -83,11 +83,13 @@ final class StatementIr
         $this->signature = $signature;
     }
 
-    public function bindKeyRecipient(string $argument, string $property, string $type): void
+    public function bindSelectKey(SelectKeyIr $key): void
     {
         $this->assertMutable();
-        $key = $this->insert->selectKey ?? throw new \LogicException("Missing selectKey in '{$this->id}'");
-        $this->insert = $this->insert->withSelectKey($key->withRecipient($argument, $property, $type));
+        if ($this->insert?->selectKey === null) {
+            throw new \LogicException("Missing selectKey in '{$this->id}'");
+        }
+        $this->insert = $this->insert->withSelectKey($key);
     }
 
     public function bindWriteParam(string $argument): void

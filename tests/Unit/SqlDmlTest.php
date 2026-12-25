@@ -45,6 +45,10 @@ final class SqlDmlTest extends TestCase
             ['`Na``me`' => false, 'tag' => 'tag'], 'mysql',
         ];
         yield 'sqlite' => ['UPDATE t SET [where] = :p, [a.b] = 3 RETURNING *', ['[where]' => 'p', '[a.b]' => false], 'sqlite'];
+        yield 'mysql template before comment specialization' => [
+            "UPDATE t SET note = #{item.where}, tag = 1 # , bogus = 2\n WHERE id = #{id}",
+            ['note' => false, 'tag' => false], 'mysql',
+        ];
         yield 'mysql qualified assignment' => [
             'UPDATE t AS x SET x.Note = :value WHERE x.id = :id', ['Note' => 'value'], 'mysql',
         ];

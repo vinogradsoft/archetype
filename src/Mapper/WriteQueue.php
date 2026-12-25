@@ -6,6 +6,7 @@ namespace Archetype\Mapper;
 /**
  * @internal The live queue is replaced for a flush. Callbacks enqueue into the next batch.
  * @phpstan-import-type Replay from WriteCollections
+ * @phpstan-import-type ChangeMask from WriteGraphMapper
  */
 final class WriteQueue
 {
@@ -43,9 +44,10 @@ final class WriteQueue
         ?array $diff,
         bool $automatic = false
     ): void {
-        $fields = null;
+        $fields = $mask = null;
         if ($diff !== null) {
-            $allowlist = $mapper->updateFieldsAllowlist($entity);
+            $mask = $mapper::CHANGE_MASKS[$entity::class] ?? null;
+            $allowlist = $mask['guards'] ?? $mapper->updateFieldsAllowlist($entity);
             if ($allowlist !== null) {
                 $diff = array_intersect_key($diff, $allowlist);
                 if ($diff === []) {
@@ -53,14 +55,38 @@ final class WriteQueue
                 }
             }
             if ($mapper->supportsFieldUpdate($entity)) {
-                $fields = $diff;
+                $fields = $mask === null ? $diff : $this->selectGuards($entity, $diff, $mask);
             }
         }
 
-        $this->pending->queueUpdate($entity, $key, self::captureContext($mapper), $fields);
+        $this->pending->queueUpdate(
+            $entity, $key, self::captureContext($mapper), $fields, groups: $mask['groups'] ?? [],
+        );
         if ($automatic && $diff !== null) {
+            // A cascade confirms snapshot keys, even when a different guard triggered the write.
             $this->pending->detected[$key] = $diff;
         }
+    }
+
+    /**
+     * @param array<string, bool> $changes Writable snapshot keys.
+     * @param ChangeMask $mask
+     * @return array<string, true>
+     */
+    public function selectGuards(object $entity, array $changes, array $mask): array
+    {
+        $fields = [];
+        foreach ($changes as $key => $_) {
+            $guard = $mask['guards'][$key];
+            if (isset($fields[$guard])) {
+                continue;
+            }
+            $fields[$guard] = true;
+            if (isset($mask['groups'][$guard])) {
+                $this->registry->getSnapshotMap()->requireLoaded($entity, $mask['groups'][$guard]['required']);
+            }
+        }
+        return $fields;
     }
 
     public static function requireInsertPolicy(WriteGraphMapper $mapper, object $entity): void

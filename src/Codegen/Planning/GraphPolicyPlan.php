@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationArguments;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Ir\StatementIr;
@@ -16,13 +17,14 @@ final readonly class GraphPolicyPlan
      * @param array<string, GraphArgument> $arguments
      * @param array<string, list<string>|null> $types Allowed scalar types after assignments. Null accepts any scalar.
      * @param array<string, InsertKeyPlan> $assignments Reversible assignments after a confirmed write.
+     * @param array<string, array{ResultMapIr, ?string}> $childTenants Exact class to map and tenant path, null for shared data.
      */
     private function __construct(
         public array $arguments,
         public array $types,
         public ?string $tenant,
         public array $assignments,
-        public ?string $childTenant,
+        public array $childTenants = [],
     ) {}
 
     public static function plan(
@@ -30,9 +32,12 @@ final readonly class GraphPolicyPlan
         ResultMapIr $map,
         StatementIr $statement,
         SqlPlan $sql,
-        bool $relation = false,
-        ?ResultMapIr $child = null,
+        ?RelationArguments $relation = null,
     ): ?self {
+        // A creator-only UPDATE still has a protected column, even without context arguments.
+        if ($relation !== null && $statement->kind === StatementIr::KIND_UPDATE) {
+            self::checkUpdate($linked, $statement);
+        }
         $tenant = $statement->tenantParam;
         $actor = $statement->write?->auditActorParam;
         if (!$statement->hasWriteContext()) {
@@ -63,16 +68,22 @@ final readonly class GraphPolicyPlan
         }
 
         $mapper = $linked->mapper;
-        $fields = $linked->policyFields($map, $statement, $relation);
+        $fields = $linked->policyFields(
+            $map, $statement, relation: $relation !== null, useWriteMap: $relation->writeOwner ?? true,
+        );
         $org = $fields['tenant'] ?? null;
-        if ($relation) {
-            if ($statement->kind === StatementIr::KIND_UPDATE) {
-                self::checkUpdate($linked, $statement);
+        if ($relation !== null) {
+            $children = [];
+            if ($tenant !== null) {
+                foreach ($relation->children as $child) {
+                    $type = $linked->resultColumns[$child->getId()]->type;
+                    $path = $linked->policyFields(
+                        $child, $statement, relation: true, useWriteMap: $relation->writeChild,
+                    )['tenant'] ?? null;
+                    $children[$type] = [$child, $path];
+                }
             }
-            return new self(
-                $arguments, $types, $org, [],
-                $child === null ? null : ($linked->policyFields($child, $statement, relation: true)['tenant'] ?? null),
-            );
+            return new self($arguments, $types, $org, [], $children);
         }
         $assignments = [];
         $insert = $statement->kind === StatementIr::KIND_INSERT;
@@ -117,24 +128,22 @@ final readonly class GraphPolicyPlan
             }
             $assignments[$path] = $plan;
         }
-        return new self($arguments, $types, $org, $assignments, null);
+        return new self($arguments, $types, $org, $assignments);
     }
 
-    /** A fields.* guard can enable an assignment to a column unrelated to the name of the guard. */
+    /** Check only the mapping's SET. The compiler plans audit assignments separately. */
     public static function checkUpdate(LinkedMapping $linked, StatementIr $statement): void
     {
-        $masked = $statement->hasFieldMask();
-        if ($statement->tenantColumn === null && (!$masked || $linked->mapper->getAuditActorParam() === null)) {
+        $creator = $linked->mapper->getAuditCreatedByColumn();
+        $editor = $linked->mapper->getAuditUpdatedByColumn();
+        if ($statement->tenantColumn === null && $creator === null && $editor === null) {
             return;
         }
         $targets = $linked->analyzer->updateTargets($statement);
-        if ($targets === null && !$masked) {
-            return;
-        }
         foreach ([
             [$statement->tenantColumn, 'tenant'],
-            [$masked ? $linked->mapper->getAuditCreatedByColumn() : null, 'audit'],
-            [$masked ? $linked->mapper->getAuditUpdatedByColumn() : null, 'audit'],
+            [$creator, 'audit'],
+            [$editor, 'audit'],
         ] as [$name, $role]) {
             if ($name === null) {
                 continue;
@@ -145,8 +154,9 @@ final readonly class GraphPolicyPlan
                 continue;
             }
             $branch = is_string($mask) ? " in fields.{$mask}" : '';
+            $reason = $targets === null ? '. Cannot determine SET targets' : '';
             throw new StatementPlanException(
-                $statement, "Cannot confirm a stable {$role} column '{$column}'{$branch} for graph '{$statement->id}'",
+                $statement, "Cannot confirm a stable {$role} column '{$column}'{$branch} for graph '{$statement->id}'{$reason}",
             );
         }
     }

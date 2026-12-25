@@ -252,7 +252,7 @@ Regenerate the mapper and data access classes together. Check `inputs` in [`expl
 
 ## Filter rows for each organisation
 
-Direct calls bind the tenant and audit actor supplied by the application. For generated graph calls, [set them on the session](runtime.md#set-the-tenant-and-author-for-graph-writes) before scheduling a write. An active policy argument takes precedence over a matching field or write column. Keep the tenant column out of update assignments, including conditional SET branches.
+Direct calls bind the tenant and audit actor supplied by the application. For generated graph calls, [set them on the session](runtime.md#set-the-tenant-and-author-for-graph-writes) before scheduling a write. An active policy argument takes precedence over a matching field or write column.
 
 Each configured `tenantColumn`, `auditCreatedByColumn` or `auditUpdatedByColumn` can identify only one property in a `resultMap` or `writeMap`. The compiler drops the table qualifier from the policy name and ignores ASCII case when matching it against the complete mapped name, including any embedded prefix. It checks each map even during partial validation. The result map and the write maps used for the same object must agree on that property. Give the tenant, creator and editor separate properties.
 
@@ -275,6 +275,65 @@ Supply one boolean expression to `SqlPolicyScope` or `Query::where()`. A top-lev
 Regenerate mappers that add row filters, especially those built in `auto` mode. Move executable conditions into ordinary SQL. In `auto`, `mysql` and `mariadb`, the compiler rejects executable comments (`/*! … */` and `/*M! … */`) in `globalFilter` or where they prevent adding a static filter. If a dynamic branch supplies such a comment, the method uses the selected dialect or the client's syntax. PostgreSQL and SQLite treat it as an ordinary block comment. For MySQL, MariaDB or unknown syntax, the method stops before sending an ambiguous query.
 
 For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the filter in `SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0` goes immediately before `ORDER BY`. Both references to `s.offset` still name the column. Keep each mapped operation to one statement. An unfinished comment, unbalanced parentheses or a MySQL executable comment can make the insertion point ambiguous. In that case the operation fails before execution.
+
+### Read the key after an insert
+
+A table lookup in `<selectKey>` inherits the insert's tenant scope and the mapper's `globalFilter` and `softDeleteColumn`. Setting `applyTenantScope="false"` on the insert disables only the tenant condition. Use a lookup that uniquely identifies the new row within that scope. For example, assume that `(org_id, code)` is unique.
+
+```xml
+<mapper namespace="App\Items" tenantColumn="org_id" tenantParam="tenant"
+        globalFilter="enabled = #{visible}" softDeleteColumn="deleted_at">
+  <insert id="save">
+    INSERT INTO items (code, enabled) VALUES (#{code}, 1)
+    <selectKey resultType="int">SELECT id FROM items WHERE code = #{code}</selectKey>
+  </insert>
+</mapper>
+```
+
+Calling `save('A', 7, 1)` binds `code` and `tenant` on the insert. The key query also binds `visible`. Its compiled condition is `WHERE code = :code AND org_id = :tenant AND enabled = :visible AND deleted_at IS NULL`. A read/write split uses the primary for this lookup even with sticky reads disabled.
+
+With any of these policies active, select one column or a simple `MIN`, `MAX` or `COUNT` from one named table. Match any qualified policy columns to the table or its alias. Keep `globalFilter` to a single predicate. Put `ORDER BY` and `LIMIT` in the key query. The compiler rejects joins, subqueries, set operations, unrecognised function calls and `${...}` substitutions when it cannot establish the scope. Without read policies, existing substitution rules still apply.
+
+For a connection-local key use `SELECT last_insert_rowid()` on SQLite, `SELECT LAST_INSERT_ID()` on MySQL or MariaDB, or `SELECT lastval()` on PostgreSQL. To name a specific PostgreSQL sequence, use a literal such as `SELECT currval('items_id_seq')`. These queries need no filter arguments. With policies active, a fixed target checks the function at compilation. In `auto` the client must report a compatible dialect before the insert. You can also use `keyFromParam`, `returning` or the driver's generated key without a second query.
+
+If the insert affects zero rows, the mapper skips the key query. If no key is available, the mapper leaves `keyProperty` unchanged and returns `null` for a nullable result or throws for a required key. Use an explicit transaction to roll back a successful insert when the lookup fails.
+
+Regenerate the mappers and inspect `selectKey` in `explain --json`. Add any filter arguments to the insert method, even when only the key query uses them. For graph writes, provide a mapped field or the appropriate write context for each argument.
+
+### Protect columns in graph updates
+
+For each `UPDATE` used by a graph or relation, the compiler checks which columns your `SET` can change. The check covers full updates, including automatic writes from `flush()`, and every `fields.*` branch.
+
+- With tenant scope enabled, leave `tenantColumn` out of `SET`. The tenant predicate limits which rows can change. Setting `applyTenantScope="false"` on a statement disables its tenant scope and leaves the author rules in force.
+- Omit `auditCreatedByColumn` and `auditUpdatedByColumn` from `SET`. The creator stays protected even if the update takes no actor argument. Archetype sets the editor from the actor captured for the graph operation.
+
+For example, with `auditCreatedByColumn="created_by"` and `auditUpdatedByColumn="updated_by"`, write `UPDATE docs SET title = #{doc.title} WHERE id = #{doc.id}`. You can still read `created_by` in a condition.
+
+After the assignments, the outer `WHERE` can be dynamic. With `textSubstitution="identifier"`, `WHERE ${doc.lookup} = #{doc.id}` can use a name such as `docs.id`. For an ID list, `<foreach>` can supply `open="WHERE id IN ("` and `close=")"`. Use `empty="error"` to stop the write when the list is empty. Raw substitutions and variable assignment targets prevent the compiler from verifying the protected columns.
+
+With any of these columns protected, compilation fails if the compiler cannot determine all assignment targets. Remove manual assignments to protected columns, use explicit column names in place of tuple targets or text substitutions, and regenerate the mappers. For a standalone repository statement outside the graph, the application controls the written columns and supplies the policy arguments explicitly.
+
+### Limit the columns in a partial update
+
+In a graph update, `fields.name` selects the whole branch. The compiler checks every column on the left of `=` in that branch against the current statement's `writeMap` for the entity. Only `write="update"` and `write="both"` allow a write. A column marked `insert` or `never`, or omitted from the map, can still appear in an expression or in `WHERE`. Each step in an update chain needs its own permission.
+
+For example, if the map allows both `name` and `email`, selecting `name` can save them together.
+
+```xml
+<set>
+  <if test="fields.name">name = #{user.name}, email = #{user.email},</if>
+</set>
+```
+
+After a successful write the snapshot records both properties. To save them independently, give each assignment its own `<if>`. Keep all assignments inside `<set>`, including the version increment for an optimistic update.
+
+`flush()` and `markDirty($user)` compare the object with its snapshot. They select a branch that writes the changed property, preferring the matching `fields.*` key when it writes that property. In the example, editing only the email selects `fields.name`. Load both properties before saving the group. A second `flush()` without further edits issues no update.
+
+An explicit mask such as `markDirty($user, ['name'])` selects the named branch exactly as written. Adding `email` to its assignments does not create a `fields.email` key. If you also define a separate `fields.email` assignment, automatic detection skips that redundant assignment when the group already covers it in the same statement. Avoid requesting both explicitly. PostgreSQL rejects two assignments to the same column.
+
+Without an applicable `writeMap`, the compiler uses the non-ID fields of the `resultMap`. It can resolve an alias from a simple, unambiguous projection of the updated table on the same client. If reads disagree or the physical name cannot be inferred, supply an explicit `writeMap` with the physical column names, including any embedded prefixes. In PostgreSQL and `auto` mode, use the exact case of a quoted target and lowercase for an unquoted target in the write map.
+
+If the compiler cannot verify a target or a branch writes a forbidden column, it rejects the mapping. Split the branch, move the assignment to an operation that permits it or correct the column mapping. Keep the intended permissions and regenerate the mappers.
 
 ### Conditions and local values
 
@@ -626,6 +685,8 @@ The compiler, database clients and query builder share the lexer and clause rule
 Use `$plan = $mapping->objects->results[$mapId]` for a result map. Read `$plan->columns` for ordered aliases, including embedded prefixes, and `$plan->embedded[$property]` for the resolved target and prefix. The target's hydration plan in `$mapping->objects->embedded` specifies when raw nulls produce a null object. For a tracked value, `$plan->paths['price.amount']` carries the source map, the first read, the optional `leaf` read and the terminal `field`. SQL inputs have separate access and conversion rules in `bindings`.
 
 Use `$mapping->statement($id)` for either kind of method. The typed lookups `select($id)` and `dml($id)` also check the operation. Each method has a client, profile, signature, parameter order, `bindings` and `sql`. The interface sets the argument order. SQL variants carry their own active bindings. A key query belongs to `$mapping->dml($id)->sql->selectKey` and has no separate entry in `statements`.
+
+Compiler integrations now receive a `SqlTextNode` or `null` from `MapperIr::getGlobalFilter()`. Use `getSql()` for the normalized template and `getParams()` for its inputs. The linker uses the same node for ordinary reads and [key lookups](#read-the-key-after-an-insert).
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 

@@ -24,8 +24,10 @@ final readonly class WriteGraphInterfaceRenderer
     public function render(): array
     {
         $owned = $this->plan->ownedUpdates;
+        $changes = $this->plan->changeMasks;
         return [
             ...($owned === [] ? [] : ['    public const array OWNED_UPDATES = ' . PhpLiteral::renderArrayLiteral($owned, 4) . ';']),
+            ...($changes === [] ? [] : ['    public const array CHANGE_MASKS = ' . PhpLiteral::renderArrayLiteral($changes, 4) . ';']),
             $this->renderMutation(insert: true),
             $this->renderInterfaceUpdateGraph(),
             $this->renderMutation(insert: false),

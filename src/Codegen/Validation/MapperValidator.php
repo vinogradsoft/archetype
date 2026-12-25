@@ -27,6 +27,8 @@ final class MapperValidator
                 throw $error->inDefinition('resultMap', $discriminator->base->getId());
             }
         }
+        // Report an ambiguous relation with its owner and statement before generic map errors.
+        (new GraphPolicyValidator($linked))->validate();
         (new NameCollisionValidator())->validate($mapper, $linked->graph, $linked->symbols, $linked->features);
         $this->validateMapper($linked);
         InterfaceParamValidator::validate($linked);
@@ -115,7 +117,6 @@ final class MapperValidator
         }
         $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
         $this->validateResultMaps($linked);
-        $policies->validateGraphColumns($linked);
     }
 
     /** Without a signature, bare names are arguments and a bulk item is not the collection itself. */
@@ -270,15 +271,7 @@ final class MapperValidator
                 $seen[$name] = true;
             }
         }
-        foreach ($columns->policyPaths as $name => $paths) {
-            if (isset($paths[1])) {
-                $id = $columns->map->getId();
-                $kind = $columns->map instanceof WriteMapIr ? 'writeMap' : 'resultMap';
-                throw (new MappingException(
-                    "Duplicate policy column '{$name}' in {$kind} '{$id}' for '{$paths[0]}' and '{$paths[1]}'"
-                ))->inDefinition($kind, $id, property: $columns->root($paths[1]));
-            }
-        }
+        GraphPolicyValidator::validateLocal($columns);
     }
 
     private function validateResultMapCrudLinks(MapperIr $mapper, ResultMapIr $resultMap): void

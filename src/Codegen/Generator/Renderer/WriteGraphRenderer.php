@@ -341,7 +341,7 @@ PHP;
         );
         array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
-        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: false));
+        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation));
         $lines = array_merge($lines, $collectionCacheAction);
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
@@ -395,7 +395,7 @@ PHP;
         );
         array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
-        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: true));
+        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, $plan));
         $lines = array_merge($lines, $collectionCacheAction);
         $lines[] = 'return $fields;';
 
@@ -551,8 +551,9 @@ PHP;
         WriteStateRenderer $state,
         ResultMapIr $map,
         WriteOperationPlan $operation,
-        bool $partial,
+        ?UpdateFieldPlan $maskPlan = null,
     ): array {
+        $partial = $maskPlan !== null;
         $lines = [];
         foreach ($operation->steps as $step) {
             $restrict = $partial && $step->restrictPartialMask;
@@ -572,6 +573,18 @@ PHP;
             if ($restrict) {
                 $lines[] = '}';
             }
+        }
+        // Resolve the written fields only after the last step. A grouped assignment must
+        // never enable another branch, even when its target is itself a mask key.
+        $groups = $maskPlan->writtenByField ?? [];
+        if ($groups !== []) {
+            $lines[] = '$__written = array_diff_key($fields, ' . WriteStateRenderer::renderFieldMask($groups) . ');';
+            foreach ($groups as $field => $targets) {
+                $lines[] = 'if (array_key_exists(' . var_export($field, true) . ', $fields)) {';
+                $lines[] = '    $__written += ' . WriteStateRenderer::renderFieldMask($targets) . ';';
+                $lines[] = '}';
+            }
+            $lines[] = '$fields = $__written;';
         }
         return [...$lines, ...$state->renderGraphUpdate($map, $operation, $partial)];
     }

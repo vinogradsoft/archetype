@@ -89,7 +89,7 @@ final readonly class RelationWriteRenderer
             '    $__prepared = [];',
             ...($columns === [] ? [] : ['    $__bulkKeys = [];']),
             '    foreach ($__items as $entity) {',
-            ...$this->renderChildGuard($step->relation, $step->target, '$entity', '        '),
+            ...$this->policy->renderChildGuard($step->relation, $step->target, '$entity', '        '),
         ];
         $state = $this->state->forClosure('__items');
         $prepare = $state->renderWriteIdentity($target, '$entity', forUpdate: $merge);
@@ -294,34 +294,9 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderChildGuard(
-        RelationMapIr $relation,
-        RelationWriteTarget $target,
-        string $child,
-        string $pad = '',
-    ): array {
-        $types = array_map(static fn(string $type): string => '\\' . $type . '::class', $target->types);
-        $invalid = count($types) === 1
-            ? "{$child}::class !== {$types[0]}"
-            : "!in_array({$child}::class, [" . implode(', ', $types) . '], true)';
-        $lines = [];
-        $branch = 'if';
-        if ($target->lazyKey !== null) {
-            $proxy = '\\' . $this->context->mapping->lazy[$target->lazyKey]->proxyClass;
-            $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
-            $lines[] = "{$pad}    {$child}->__lazyLoad();";
-            $branch = '} elseif';
-        }
-        $lines[] = "{$pad}{$branch} (!is_object({$child}) || {$invalid}) {";
-        $lines[] = "{$pad}    throw new \\UnexpectedValueException('Invalid child for {$relation->getProperty()}');";
-        $lines[] = "{$pad}}";
-        return $lines;
-    }
-
-    /** @return list<string> */
     private function renderChildWrite(OwnedChildWriteStep $step, string $child, string $pad): array
     {
-        $lines = $this->renderChildGuard($step->relation, $step->target, $child, $pad);
+        $lines = $this->policy->renderChildGuard($step->relation, $step->target, $child, $pad);
         $lines[] = "{$pad}\$this->{$step->method}({$child}{$this->policy->argument});";
         return $lines;
     }
@@ -339,7 +314,7 @@ PHP;
             $read = $this->policy->input($operation->relation, $read);
             return [
                 "\$this->snapshotStore->requireLoaded(\$entity, {$required});",
-                ...$this->renderReplacementInput($operation->relation, $target, $read, $input),
+                ...$this->renderReplacementInput($operation, $target, $read, $input),
             ];
         }
         return $this->renderRelationStatementLoop(
@@ -349,11 +324,12 @@ PHP;
 
     /** @return list<string> */
     private function renderReplacementInput(
-        RelationMapIr $relation,
+        RelationWriteStep $step,
         RelationWriteTarget $target,
         string $read,
         string $input
     ): array {
+        $relation = $step->relation;
         $collection = $relation->getKind() === RelationMapIr::KIND_COLLECTION;
         $property = $relation->getProperty();
         $lines = ["{$input} = [];"];
@@ -368,6 +344,12 @@ PHP;
         }
         foreach ($this->renderRelationTarget($relation, $target, '$__child') as $line) {
             $lines[] = '    ' . $line;
+        }
+        // A single association may return a different object than the one seen at graph entry.
+        if (!$collection) {
+            foreach ($this->policy->childTenants($this->state, $step, '$__child') as $line) {
+                $lines[] = '    ' . $line;
+            }
         }
         $keyed = $target->map->getIdProperties() !== [];
         $lines[] = "    {$input}[] = " . ($keyed ? '[$__child, $__childKey];' : '$__child;');
@@ -399,7 +381,7 @@ PHP;
         RelationWriteTarget $target,
         string $child
     ): array {
-        $lines = $this->renderChildGuard($relation, $target, $child);
+        $lines = $this->policy->renderChildGuard($relation, $target, $child);
         $property = $relation->getProperty();
         if ($target->map->getIdProperties() !== []) {
             $identity = $this->context->identityTypeLiteral($target->map);
@@ -478,11 +460,7 @@ PHP;
                 $lines[] = '        }';
             }
         }
-        if ($step->policy?->childTenant !== null) {
-            $read = $this->state->renderReadExpr($target, $childVar, $step->policy->childTenant);
-            $call[] = "\$write->checkTenant({$read});";
-        }
-        array_push($call, ...$perChild, ...$prepare);
+        array_push($call, ...$this->policy->childTenants($this->state, $step, $childVar), ...$perChild, ...$prepare);
         $call[] = "\$this->{$method}({$argsList});";
         if ($step->snapshot === SnapshotAction::EVICT) {
             $call[] = $this->state->renderIdentityEviction($target, '$__childKey', '$__relationTx');

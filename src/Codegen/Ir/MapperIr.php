@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
+
 final class MapperIr
 {
     use SealableIr;
@@ -44,7 +46,7 @@ final class MapperIr
     private ?string $constructorMode = null;
     private ?string $textSubstitution = null;
     private ?string $softDeleteColumn = null;
-    private ?string $globalFilter = null;
+    private ?SqlTextNode $globalFilter = null;
     private ?string $tenantColumn = null;
     private ?string $tenantParam = null;
     private ?string $secretConverter = null;
@@ -209,13 +211,13 @@ final class MapperIr
         return $this->softDeleteColumn;
     }
 
-    public function setGlobalFilter(?string $filter): void
+    public function setGlobalFilter(?SqlTextNode $filter): void
     {
         $this->assertMutable();
         $this->globalFilter = $filter;
     }
 
-    public function getGlobalFilter(): ?string
+    public function getGlobalFilter(): ?SqlTextNode
     {
         return $this->globalFilter;
     }

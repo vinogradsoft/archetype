@@ -182,6 +182,10 @@ final readonly class WriteOperationPlanner
                 $name === $entityParam => GraphArgument::ENTITY,
                 $map->findField($name) !== null => $name,
                 isset($columns[$name]) => $columns[$name],
+                in_array($name, $statement->insert->selectKey->inputs->params ?? [], true) => throw new StatementPlanException(
+                    $statement, "Cannot map graph parameter '{$name}' for selectKey in insert '{$statement->id}'. "
+                    . 'Use a mapped field or a write context parameter.',
+                ),
                 default => throw new \RuntimeException("Cannot map param '{$name}' for statement '{$statement->id}'"),
             };
         }

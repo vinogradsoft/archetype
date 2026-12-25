@@ -69,6 +69,13 @@ final class StatementExplanation
                 'property' => $selectKey->keyProperty,
                 'parameter' => $selectKey->keyParam,
                 'fromParam' => $selectKey->keyFromParam,
+                'dialects' => $selectKey->dialects,
+                'policies' => $selectKey->scope === null ? null : self::present([
+                    'tenantColumn' => $statement->tenantColumn,
+                    'tenantParam' => $statement->tenantParam,
+                    'globalFilters' => $selectKey->scope->globalFilters,
+                    'softDeleteColumn' => $selectKey->scope->softDeleteColumn,
+                ]),
                 'variants' => $plan->selectKey === null ? null
                     : StatementSql::variants($plan->selectKey, $mapping->dialect, $id, null),
             ]);

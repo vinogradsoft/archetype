@@ -8,6 +8,7 @@ use Archetype\Codegen\Analysis\WriteGraph;
 /**
  * @internal Shared graph and operations in result map order.
  * @phpstan-type Writers non-empty-list<string>
+ * @phpstan-import-type ChangeMask from \Archetype\Mapper\WriteGraphMapper
  */
 final readonly class MapperWritePlan
 {
@@ -19,6 +20,8 @@ final readonly class MapperWritePlan
     public array $convertedKeys;
     /** @var array<string, array<string, true>> Writable properties a narrower reader may have omitted, by class. */
     public array $updateFields;
+    /** @var array<string, ChangeMask> Automatic updates whose mask differs from the snapshot diff, by concrete class. */
+    public array $changeMasks;
     /** @var array<string, list<string>> Concrete types reachable through each owner's update. */
     public array $ownedUpdates;
 
@@ -31,14 +34,21 @@ final readonly class MapperWritePlan
         public array $operations,
         array $statements,
     ) {
-        $updateFields = [];
+        $updateFields = $changeMasks = [];
         foreach ($operations as $write) {
-            if ($write->update !== null && $write->fields->required !== []) {
-                $type = ltrim($write->map->getType(), '\\');
+            if ($write->update === null) {
+                continue;
+            }
+            $type = ltrim($write->map->getType(), '\\');
+            if ($write->fields->required !== []) {
                 $updateFields[$type] = ($updateFields[$type] ?? []) + $write->fields->required;
+            }
+            if ($write->fields->changeMask !== null) {
+                $changeMasks[$type] = $write->fields->changeMask;
             }
         }
         $this->updateFields = $updateFields;
+        $this->changeMasks = $changeMasks;
         $this->ownedUpdates = $this->ownedUpdateTypes();
         $preflight = $keys = $collectionWrites = [];
         foreach (['insert', 'update', 'delete'] as $kind) {

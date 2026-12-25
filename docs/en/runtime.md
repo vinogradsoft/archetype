@@ -45,7 +45,7 @@ $work->flush();
 
 - The graph uses the session tenant for an active `tenantParam`. It uses the actor for `auditActorParam` on inserts and on updates with `auditUpdatedByColumn`. Deletes use only applicable policies. An audited detach can still require an actor. Give the two parameters distinct names.
 - Each operation captures its actor when scheduled. Merged update masks keep the first actor. A removal that replaces an update captures its own context. Automatic changes capture the actor when `flush()` detects them. A cascade uses the root's values throughout. Clearing the current actor does not cancel a scheduled cascade. A child fully covered by it needs no second actor. An immediate graph call captures them at entry. A retry of the same queued operation keeps them.
-- `persistAll()` and `removeAll()` capture each distinct item as it is received. The generated path checks the whole input before writing the first chunk. A custom bulk callback owns its SQL, scope and audit values. A graph it invokes directly uses the session at that call. Relation batch statements accept one collection argument. Use per-child statements when a tenant or author argument is required.
+- `persistAll()` and `removeAll()` capture each distinct item as it is received. The generated path checks the whole input before writing the first chunk. A custom bulk callback owns its SQL, scope and audit values. A graph it invokes directly uses the session at that call. [Owned batches](#save-children-in-batches) take only the collection. Use per-child statements when the write needs a tenant or actor.
 - Direct repository methods still bind the caller's explicit arguments. `applyTenantScope="false"` disables the implicit tenant predicate for that statement. Review the SQL in either case. `PolicyScopeProvider` supplies read predicates and has no role in choosing an author.
 
 A required value must be non-null and match the method argument and each mapped property or setter that receives it. Give the tenant and audit fields separate columns and properties. A mapped tenant value must agree with the session. Checks run before the first write. Correct a conflicting object before retrying. If the captured author was missing, call `clear()` to discard the pending batch, set the actor and schedule the intended operations again. Only clear a queue you are prepared to rebuild.
@@ -54,7 +54,7 @@ Map policy columns as mutable scalar properties when you want the graph to updat
 
 The update chain shares one field allowlist. It excludes the active tenant and mapped author fields, including the creator when the update takes no actor argument. `markDirty()` rejects those keys. A direct `updateGraph()` drops them from the mask.
 
-Keep policy columns out of all `fields.*` assignments, even under a different key. With a tenant or author policy, compilation fails if the compiler cannot determine which columns a branch writes. For example, in a masked update, write `title = #{doc.title}, code = #{doc.code}` as separate assignments in the same branch. A tuple target such as `(title, code)` cannot be checked.
+Leave [protected columns](mapping.md#protect-columns-in-graph-updates) out of the `SET` clause in full updates and in every `fields.*` branch, even under a different key. With a tenant or author policy, compilation fails if the compiler cannot determine which columns the statement writes. For example, in a masked update, write `title = #{doc.title}, code = #{doc.code}` as separate assignments in the same branch. A tuple target such as `(title, code)` cannot be checked.
 
 Use unqualified targets such as `title` for portable mappings. With a fixed MySQL or MariaDB dialect, `UPDATE docs AS d` also permits `d.title`. Without an alias, use `docs.title`. In PostgreSQL the same notation can refer to a composite column. A dynamic `<where>` may be followed by a comment, a statement terminator or a clause supported by the database, such as `ORDER BY id LIMIT 1` on MySQL and MariaDB.
 
@@ -270,11 +270,29 @@ An owned update can pass through an intermediate owner that has no update of its
 
 ### Replace links or detach children
 
+For a tenant-scoped `link`, per-item `unlink` or `detach`, the mapper checks the child against the captured tenant before the first write and again at the relation call. It chooses the map by the object's exact PHP class. For example, `Asset.organisation`, `Photo.account` and `Clip.company` can all map `org`. A `Photo` uses `account` even if its inherited `organisation` is empty. A regular tenant field may be `null`. A tenant in the ID must be set. `unlinkByOwner` and other owner-only calls need no child.
+
+**When upgrading**, map the tenant column to one readable property per class. Use the same path in the `resultMap` and any `writeMap` for that argument and type. If neither maps the column, the compiler looks for a mapped field named by `tenantParam`. When the base map requires a tenant, every case needs a path. A shared base can have a tenant-specific case. A child with its own scoped writes also needs a path on each scoped relation call. Use one map per concrete class within the relation, even when several discriminator values select it. Resolve conflicts, then regenerate the mappers.
+
 When a link declares `unlinkByOwner`, the mapper reads and validates all replacement targets before it deletes the links. It loads a single lazy proxy before reading the ID. For a collection or iterator it holds the targets and their IDs in memory until replacement. For an object read by the mapper, load the relation before replacing its links. An unloaded default collection cannot authorize deletion. Assign `[]` to clear a loaded collection explicitly. A nullable single association can be cleared with `null`. Use a transaction for the complete write, since a database constraint can still reject a later statement.
 
 When deleting an owner with `deleteMode="detach"`, a statement taking a child removes that child from the identity and snapshot maps. A statement taking only the owner can affect unseen rows, so the mapper evicts the entire child type. Save pending changes before calling the mapper directly. A rollback restores the previous entries.
 
 ### Save children in batches
+
+Use `insertBatch`, `updateBatch`, `deleteBatch` or `detachBatch` on an owned collection of shared records. A book that belongs to one organisation can still write a shared catalogue in batches. With three entries and `batchChunk="2"`, a multi-row insert issues two catalogue statements plus the book insert.
+
+The compiler checks the child map and every `discriminator` case. It rejects the whole batch if any child map has a tenant column, a mapped field named by `tenantParam` or a tenant-scoped write. This includes columns resolved through a matching `writeMap`. Setting `applyTenantScope="false"` on the batch only disables the automatic SQL scope. Keep shared and tenant-specific records in separate maps if they need different rules.
+
+An insert or update that needs an audit actor also requires a per-child method. A delete needs no actor. With only `auditCreatedByColumn` configured, an update must leave the creator intact. For example, `updateBatch` and `detachBatch` can use `SET book = 1` or `SET book = NULL` and build the ID list in `WHERE id IN` with `<foreach>`. If the compiler cannot determine which columns the `SET` clause writes, it rejects the batch.
+
+**To migrate**, replace the batch operation with a [scoped graph write](#set-the-tenant-and-author-for-graph-writes). Give the method the tenant and any required actor parameters.
+
+- Replace `insertBatch="addPages"` on the collection with `insert="addPage"` on the child map. A single-row insert now runs three times for three pages.
+- Replace `updateBatch` and `deleteBatch` with `update` and `delete` on the child map. The same delete handles explicit orphan lists.
+- Replace `detachBatch` with `detach` on the relation, whether the method uses `UPDATE` or `DELETE`.
+
+Remove the corresponding batch parameter attributes. Remove `batchChunk` if no batch remains. Regenerate the mappers.
 
 An owned `insertBatch` needs assigned keys for all variants. The mapper records child identities and snapshots per chunk. For a direct `CASE id WHEN … THEN … END` update over the same IDs, it advances only the mapped fields that the statement assigns.
 
