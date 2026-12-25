@@ -19,6 +19,7 @@ use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
+use Test\Support\TenantUpsert;
 
 interface SplitUpdateRepository
 {
@@ -67,6 +68,12 @@ final class SqlContractTest extends TestCase
         });
         $this->clients = new ClientRegistry();
         $this->clients->register('default', fn() => $this->client);
+    }
+
+    /** @group security */
+    public function testTenantUpsertExecutesOneStatementPerCall(): void
+    {
+        TenantUpsert::check($this->clients);
     }
 
     public function testLookupReusesTheManagedObjectUntilClear(): void

@@ -20,6 +20,12 @@ trait TracksMapChanges
     /** @var (\Closure(string, T|null, int):void)|null */
     private ?\Closure $restoreEntry = null;
 
+    /** @internal */
+    public function isEmpty(): bool
+    {
+        return $this->map === [];
+    }
+
     public function clear(): void
     {
         $this->map = [];

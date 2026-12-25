@@ -12,7 +12,7 @@ final class HydrationTargets
     /** @var array<string, true> */
     public array $build = [];
     /** @var array<string, true> */
-    public array $refresh = [];
+    public array $hydrateExisting = [];
     /** @var array<string, true> */
     public array $embedded = [];
 
@@ -32,13 +32,14 @@ final class HydrationTargets
                 $this->record($map, !$assign, $assign);
                 continue;
             }
+            // Even an unlocked read can complete a partial object obtained from another mapper.
             $relations = $statement->relations;
             if ($relations === null) {
-                $this->record($map, true, $statement->tracksIdentity && $statement->sql->lock !== null);
+                $this->record($map, true, $statement->tracksIdentity);
                 continue;
             }
             foreach ([$relations->root, ...$relations->joined] as $node) {
-                $this->record($node->resultMap, true, $relations->refreshManaged && $node->idColumns !== []);
+                $this->record($node->resultMap, true, $node->idColumns !== []);
             }
         }
         foreach ($lazy as $loader) {
@@ -49,16 +50,16 @@ final class HydrationTargets
         }
     }
 
-    private function record(ResultMapIr $map, bool $build, bool $refresh): void
+    private function record(ResultMapIr $map, bool $build, bool $hydrateExisting): void
     {
         $id = $map->getId();
-        if ((!$build || isset($this->build[$id])) && (!$refresh || isset($this->refresh[$id]))) {
+        if ((!$build || isset($this->build[$id])) && (!$hydrateExisting || isset($this->hydrateExisting[$id]))) {
             return;
         }
         $discriminator = $this->linked->discriminators[$id] ?? null;
         if ($discriminator !== null) {
             foreach ($discriminator->targets as $target) {
-                $this->record($target, $build, $refresh);
+                $this->record($target, $build, $hydrateExisting);
             }
             if (!$discriminator->useBase) {
                 return;
@@ -67,8 +68,8 @@ final class HydrationTargets
         if ($build) {
             $this->build[$id] = true;
         }
-        if ($refresh) {
-            $this->refresh[$id] = true;
+        if ($hydrateExisting) {
+            $this->hydrateExisting[$id] = true;
         }
         foreach ($this->linked->resultColumns[$id]->embedded as $ref) {
             $this->embedded[$ref->target->getId()] = true;

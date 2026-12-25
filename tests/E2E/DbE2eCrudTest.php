@@ -22,9 +22,12 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\CachePublication;
+use Test\Support\CollectionUpsert;
 use Test\Support\GeneratedClasses;
 use Test\Support\ProjectRoot;
 use Test\Support\ServerDatabase;
+use Test\Support\TenantUpsert;
 
 final class DbE2eCrudTest extends TestCase
 {
@@ -257,6 +260,116 @@ XML);
         self::assertSame(123, (int)$result['rows'][0]['id']);
         self::assertNull($result['lastInsertId']);
         self::assertNull($client->insert('INSERT INTO manual_keys (id) VALUES (124)')['lastInsertId']);
+    }
+
+    public function testPostgresTenantUpsertExecutesOneStatementPerCall(): void
+    {
+        TenantUpsert::check(ServerDatabase::registry('pgsql'));
+    }
+
+    public function testPostgresQuotedNameDoesNotProveAnUnquotedUpsertKey(): void
+    {
+        $clients = ServerDatabase::registry('pgsql');
+        CollectionUpsert::seed($clients);
+        $db = $clients->get('default');
+        $db->update('ALTER TABLE comments ADD COLUMN "ID" INT, ALTER COLUMN id SET DEFAULT 10');
+        $registry = CollectionUpsert::registry('QuotedId', [
+            'INSERT INTO comments (org_id, id,' => 'INSERT INTO comments (org_id, "ID",',
+        ], SqlDialect::PgSql);
+        $writer = $registry::create($clients, new SessionContext());
+        $comment = clone $writer->byId(7, 10);
+        $comment->id = 99;
+        $comment->postId = 2;
+        self::assertTrue($writer->put($comment));
+        self::assertSame(2, $db->select('SELECT post_id FROM comments WHERE org_id = 7 AND id = 10')[0]['post_id']);
+        self::assertSame(2, $writer->byId(7, 10)->postId);
+        self::assertNull($writer->byId(7, 99));
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testCollectionUpsertCanMoveARowSelectedByAnotherUniqueIndex(string $driver): void
+    {
+        $clients = ServerDatabase::registry($driver);
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        CollectionUpsert::seed($clients);
+        CollectionUpsert::checkAlternateKey($clients, $cache, $cache);
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testCachePublicationAcrossDatabaseSessions(string $driver): void
+    {
+        $db = ServerDatabase::registry($driver)->get('default');
+        $peer = ServerDatabase::registry($driver)->get('default');
+        $connection = $driver === 'pgsql' ? 'SELECT pg_backend_pid()' : 'SELECT CONNECTION_ID()';
+        self::assertNotSame($db->select($connection), $peer->select($connection));
+        $registry = CachePublication::registry();
+        foreach (CachePublication::scenarios($driver !== 'pgsql') as [$operation, $finish]) {
+            $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+            CachePublication::seed($db);
+            try {
+                $case = new CachePublication($db, $peer, $cache, $cache, $registry);
+                $case->check($operation, $finish);
+            } finally {
+                $tx = $db->getTransactionManager();
+                while ($tx->getLevel() > 0) {
+                    $tx->rollBack();
+                }
+                $db->update('DROP TABLE cache_projects');
+                $db->update('DROP TABLE cache_users');
+            }
+        }
+    }
+
+    public function testMysqlUpsertWithExplicitScopeCanMatchEitherUniqueIndex(): void
+    {
+        $clients = ServerDatabase::registry('mysql');
+        $db = $clients->get('default');
+        $target = $db->providerCapabilities()->dialect;
+        $db->update('CREATE TEMPORARY TABLE local_tags (
+            org_id INT NOT NULL, id INT NOT NULL, slug VARCHAR(32) NOT NULL, note VARCHAR(32) NOT NULL,
+            PRIMARY KEY (org_id, id), UNIQUE (org_id, slug)
+        )');
+        $insert = 'INSERT INTO local_tags (org_id, id, slug, note) VALUES (:org, :id, :slug, :note)';
+        foreach (['Auto' => null, 'Fixed' => $target] as $mode => $dialect) {
+            $xml = <<<XML
+<mapper namespace="Test\Generated\LocalTags{$mode}" interface="Test\E2E\LocalTags" tenantColumn="org_id" tenantParam="org">
+  <sql id="values">INSERT INTO local_tags (org_id, id, slug, note) VALUES (#{org}, #{id}, #{slug}, #{note})</sql>
+  <insert id="put" applyTenantScope="false" upsert="mysql" upsertConflict="org_id,id" upsertUpdate="note">
+    <include refid="values"/>
+  </insert>
+  <insert id="keep" applyTenantScope="false" upsert="mysql" upsertConflict="org_id,id">
+    <include refid="values"/>
+  </insert>
+</mapper>
+XML;
+            $mapping = (new MappingCompiler())->compileXml($xml, dialect: $dialect);
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+            $tags = ($mapping->symbols->registry)::create($clients, new SessionContext());
+            $db->delete('DELETE FROM local_tags');
+            $calls = [];
+            $db->setLogger(static function (string $kind, string $sql, ?array $values) use (&$calls): void {
+                $calls[] = [$kind, $sql, $values];
+            });
+            self::assertTrue($tags->put(1, 7, 'a', 'first'));
+            self::assertTrue($tags->put(2, 7, 'a', 'second'));
+            self::assertTrue($tags->put(1, 7, 'b', 'by id'));
+            self::assertTrue($tags->put(1, 8, 'a', 'by slug'));
+            self::assertFalse($tags->keep(1, 9, 'a', 'ignored'));
+            $db->setLogger(null);
+            $update = $insert . ' ON DUPLICATE KEY UPDATE note = VALUES(note)';
+            self::assertSame([
+                ['insert', $update, ['org' => 1, 'id' => 7, 'slug' => 'a', 'note' => 'first']],
+                ['insert', $update, ['org' => 2, 'id' => 7, 'slug' => 'a', 'note' => 'second']],
+                ['insert', $update, ['org' => 1, 'id' => 7, 'slug' => 'b', 'note' => 'by id']],
+                ['insert', $update, ['org' => 1, 'id' => 8, 'slug' => 'a', 'note' => 'by slug']],
+                ['insert', $insert . ' ON DUPLICATE KEY UPDATE org_id = org_id',
+                    ['org' => 1, 'id' => 9, 'slug' => 'a', 'note' => 'ignored']],
+            ], $calls);
+            self::assertSame([
+                ['org_id' => 1, 'id' => 7, 'slug' => 'a', 'note' => 'by slug'],
+                ['org_id' => 2, 'id' => 7, 'slug' => 'a', 'note' => 'second'],
+            ], $db->select('SELECT * FROM local_tags ORDER BY org_id'));
+        }
     }
 
     /** @dataProvider batchDrivers */
@@ -1284,6 +1397,12 @@ XML;
             $this->assertStringContainsString('No rows returned', $e->getMessage());
         }
     }
+}
+
+interface LocalTags
+{
+    public function put(int $org, int $id, string $slug, string $note): bool;
+    public function keep(int $org, int $id, string $slug, string $note): bool;
 }
 
 interface UpsertNotes

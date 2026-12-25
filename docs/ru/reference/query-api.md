@@ -241,6 +241,23 @@ ORDER BY created_at DESC, id DESC
 
 Значения курсора передаются параметрами `:__page*`. Если установлен только один из двух ключей, `apply()` сообщит `Missing cursor value for keyset field: ...`. Для первой страницы оставьте курсор пустым.
 
+В [примере с четырьмя полями](../../../tests/fixtures/xml/codegen/codegen-pagination-mixed.xml) записи идут в порядке `author_id ASC, status DESC, title ASC, id DESC`. Для перехода на следующую страницу передайте значения последней строки под **именами полей** из XML. Благодаря псевдониму `author` в SQL подходит вся строка.
+
+```php
+use Archetype\Codegen\Pagination\Mixed\PostOrder;
+
+$sql = 'SELECT author_id AS author, status, title, id FROM posts';
+$page = (new PostOrder())->limit(20);
+$query = $page->apply($sql);
+$rows = $db->select($query['sql'], $query['bind']);
+if ($rows !== []) {
+    $query = $page->after(end($rows))->apply($sql);
+    $next = $db->select($query['sql'], $query['bind']);
+}
+```
+
+При обновлении перегенерируйте классы пагинации. Начиная с трёх полей генератор группирует сравнения. В примере для перехода нужны восемь разных параметров вместо десяти. Номера `__page` могут измениться. Используйте SQL и привязки из одного вызова `apply()`.
+
 - Порядок задают поля `<pagination>`, размер страницы задаёт `limit()`. Удалите внешние `ORDER BY`, `LIMIT`, `OFFSET` и `FETCH` из SQL. В Criteria для этого запроса используйте только условия отбора.
 - `UNION`, `INTERSECT` и `EXCEPT` можно поместить в подзапрос. Внутренние сортировки и ограничения подзапроса сохраняются.
 - Статический SQL проверяется при разборе XML, динамический запрос проверяется при вызове `apply()`.

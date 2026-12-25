@@ -8,9 +8,29 @@ namespace Archetype\Mapper;
  * written entity, including owned children and calls outside UnitOfWork.
  * Pass the written instance to SharedSnapshotMap::put() so flush and bulk
  * operations can identify the fields already written for that instance.
+ *
+ * @phpstan-type ChangeGroup array{required: array<string, true>, covered: array<string, true>}
+ * @phpstan-type ChangeMask array{guards: array<string, string>, groups: array<string, ChangeGroup>}
  */
 interface WriteGraphMapper
 {
+    /**
+     * Concrete child types an owner's update can write, including nested cascades.
+     * A write is confirmed separately for each instance and field.
+     *
+     * @var array<string, list<string>>
+     */
+    public const array OWNED_UPDATES = [];
+
+    /**
+     * For change detection only, map each writable snapshot key to its SET guard.
+     * A selected group lists required properties and other guards it covers in the same statement.
+     * Omit classes where snapshot keys already select their own assignments.
+     *
+     * @var array<string, ChangeMask>
+     */
+    public const array CHANGE_MASKS = [];
+
     /** Register the inserted object and its snapshot under the final ID. */
     public function insertGraph(object $entity): void;
 

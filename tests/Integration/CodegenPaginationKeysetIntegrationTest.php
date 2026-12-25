@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Pagination\ExampleKeyset\UserKeyset;
+use Archetype\Codegen\Pagination\Mixed\PostOrder;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -49,6 +50,46 @@ final class CodegenPaginationKeysetIntegrationTest extends TestCase
             'SELECT id FROM posts WHERE id > :__page0 AND id <= :__page0_1',
             [':__page0' => 2, ':__page0_1' => 4]
         ));
+    }
+
+    public function testMixedOrderFactorsThePrefixAndPagesAcrossTies(): void
+    {
+        GeneratedClasses::loadXml(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination-mixed.xml'));
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, author_id INTEGER, status TEXT, title TEXT)');
+        $db->update(<<<'SQL'
+            INSERT INTO posts VALUES
+              (1, 0, 'published', 'a'), (2, 0, 'published', 'a'), (3, 0, 'published', 'a'),
+              (4, 0, 'published', 'b'), (5, 0, 'draft', 'c'), (6, 1, 'draft', 'd'),
+              (7, 1, 'published', 'd'), (8, 2, 'draft', 'e'), (9, 0, 'draft', 'b')
+            SQL);
+        $sql = 'SELECT author_id AS author, status, title, id FROM posts WHERE id <= :__page0 OR id = :__page0_1';
+        $bind = [':__page0' => 7, '__page0_1' => 9];
+        $order = ' ORDER BY author_id ASC, status DESC, title ASC, id DESC';
+        $expected = $db->select($sql . $order, $bind);
+        $page = (new PostOrder())->limit(2);
+        $seen = [];
+        foreach (array_chunk($expected, 2) as $i => $rows) {
+            $query = $page->apply($sql, $bind);
+            if ($i === 0) {
+                self::assertSame(['sql' => $sql . $order . ' LIMIT 2', 'bind' => $bind], $query);
+            } else {
+                $last = end($seen);
+                self::assertSame($bind + [
+                    '__page0_2' => $last['author'], '__page1' => $last['author'],
+                    '__page2' => $last['status'], '__page3' => $last['author'], '__page4' => $last['status'],
+                    '__page5' => $last['title'], '__page6' => $last['title'], '__page7' => $last['id'],
+                ], $query['bind']);
+                self::assertSame(10, substr_count($query['sql'], ':__page'));
+            }
+            $actual = $db->select($query['sql'], $query['bind']);
+            self::assertSame($rows, $actual);
+            array_push($seen, ...$actual);
+            $page->after(end($actual));
+        }
+        self::assertSame($expected, $seen);
+        $query = $page->apply($sql, $bind);
+        self::assertSame([], $db->select($query['sql'], $query['bind']));
     }
 
     public function testNextPageKeepsNamedWindowAfterThePredicate(): void

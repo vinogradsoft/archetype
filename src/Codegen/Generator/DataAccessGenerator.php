@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\Renderer\CacheDependencies;
 use Archetype\Codegen\Generator\Renderer\ParameterRenderer;
 use Archetype\Codegen\Generator\Renderer\PropertyAccessRenderer;
 use Archetype\Codegen\Generator\Renderer\SqlPlanRenderer;
+use Archetype\Codegen\Generator\Renderer\WriteStateRenderer;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
@@ -102,29 +103,46 @@ PHP;
         $returnType = $statement instanceof CompiledSelect && ($statement->options->stream || $statement->cursor)
             ? 'iterable' : 'array';
         $methodName = $statement->id;
-        $parameters = $this->context->parameters($statement);
+        $parameters = $this->context->executionParameters($statement);
+        $convertedKeys = $this->context->mapping->writes->convertedKeys[$methodName] ?? [];
         $context = new ParamContext(
-            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys,
+            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys, $convertedKeys,
         );
         $client = var_export($statement->client, true);
         $lines = ["{$context->client} = \$this->clientRegistry->get({$client});"];
         array_push($lines, ...$this->renderCapabilityGuardLines($statement, $context));
+        $tracked = $statement instanceof CompiledDml && $statement->trackedBulk !== null;
+        $guard = $tracked || ($statement instanceof CompiledDml && $statement->guardBindings);
         if ($plan->lock !== null) {
-            // Binding a property or applying a policy can run application code.
-            $lock = $context->scope->local('__lockScope');
-            $lines[] = "{$lock} = new \\Archetype\\Database\\TransactionScope({$context->client}->getTransactionManager());";
+            $scope = $context->scope->local('__lockScope');
+            $lines[] = "{$scope} = new \\Archetype\\Database\\TransactionScope({$context->client}->getTransactionManager());";
         }
 
         [$setup, $bind] = $this->sql->render($statement, $plan, $context);
-        array_push($lines, ...$setup);
         $declaration = $parameters->declaration;
-        if ($statement instanceof CompiledDml && $statement->singleRow !== null) {
+        if ($guard) {
+            if (!$tracked && $bind !== 'null' && $bind !== $context->bind) {
+                $setup[] = "{$context->bind} = {$bind};";
+                $bind = $context->bind;
+            }
+            $setup = WriteStateRenderer::guardSetup($context->scope, "{$context->client}->getTransactionManager()", $setup);
+        }
+        array_push($lines, ...$setup);
+        if ($tracked) {
+            $declaration .= ", array &{$context->scope->local('__written')} = []";
+            if ($statement->trackedBulk->needsKeys) {
+                $declaration .= ", ?array {$context->scope->local('__bulkKeys')} = null";
+            }
+        }
+        if ($statement instanceof CompiledDml && $statement->captureBindings) {
             // Direct and graph calls share the exact values sent to the client.
-            $declaration .= ", ?array &{$context->bind} = null";
+            $declaration .= ($declaration === '' ? '' : ', ') . "?array &{$context->bind} = null";
             if ($bind !== $context->bind) {
                 $lines[] = "{$context->bind} = {$bind};";
                 $bind = $context->bind;
             }
+        }
+        if ($statement instanceof CompiledDml && $statement->singleRow !== null) {
             // A lazy client factory can run application code between the identity check and binding.
             $changed = [];
             foreach ($statement->singleRow->keyBindings as $i => $key) {
@@ -136,6 +154,26 @@ PHP;
             $arity = count($statement->parameterOrder);
             $lines[] = "if (func_num_args() > {$arity} && (" . implode(' || ', $changed) . ')) {';
             $lines[] = "    throw new \\RuntimeException('Entity identifier changed before executing {$methodName}.');";
+            $lines[] = '}';
+        }
+        if ($statement instanceof CompiledDml && $statement->keyInputs !== []) {
+            // Compare only active bindings. A field mask can leave an owner's new value unsaved.
+            $expected = $context->scope->local('__expectedKeys');
+            $key = $context->scope->fresh('__binding');
+            $value = $context->scope->fresh('__expectedValue');
+            $actual = "{$bind}[{$key}]";
+            $cases = [];
+            foreach ($convertedKeys as $name => $path) {
+                $cases[] = var_export($name, true) . " => {$context->rawKey($path)} ?? null";
+            }
+            if ($cases !== []) {
+                $actual = "(match ({$key}) { " . implode(', ', $cases) . ", default => {$actual} })";
+            }
+            $declaration .= ", array {$expected} = []";
+            $lines[] = "foreach ({$expected} as {$key} => {$value}) {";
+            $lines[] = "    if (array_key_exists({$key}, {$bind} ?? []) && {$actual} !== {$value}) {";
+            $lines[] = "        throw new \\RuntimeException('Managed key changed before executing {$methodName}.');";
+            $lines[] = '    }';
             $lines[] = '}';
         }
         $dialect = '';
@@ -235,17 +273,39 @@ PHP;
         $lastId = $context->scope->fresh('__lastInsertId');
         $result = $context->scope->fresh('__result');
         $lines = ["{$total} = 0;"];
+        if ($statement->trackedBulk !== null) {
+            $index = $context->scope->local('__position');
+            $written = $context->scope->local('__written');
+            $lines[] = "{$written} = [];";
+        }
         if ($kind === CompiledDml::INSERT) {
             $lines[] = "{$lastId} = null;";
         }
-        $loop = ["foreach (\${$bulkParam} as {$item}) {"];
         $arguments = $context->sql;
+        $bind = $context->scope->fresh('__bind');
         if ($bindExpr !== 'null') {
-            $bind = $context->scope->fresh('__bind');
-            $loop[] = "    {$bind} = {$bindExpr};";
             $arguments .= ', ' . $bind;
         }
+        if ($statement->trackedBulk !== null) {
+            $count = $context->scope->local('__batchSize');
+            $loop = ["for ({$index} = 0; {$index} < {$count}; ++{$index}) {"];
+        } else {
+            $loop = ["foreach (\${$bulkParam} as {$item}) {"];
+        }
+        if ($bindExpr !== 'null') {
+            $loop[] = "    {$bind} = {$bindExpr};";
+        }
+        if ($statement->trackedBulk !== null) {
+            // A thrown call may have reached the server. Binding failures and
+            // items after the failed call cannot have changed any rows.
+            $loop[] = "    {$written}[{$index}] = true;";
+        }
         $loop[] = "    {$result} = {$context->client}->{$kind}({$arguments});";
+        if ($statement->trackedBulk !== null) {
+            $loop[] = "    if ({$result}['rowCount'] === 0) {";
+            $loop[] = "        unset({$written}[{$index}]);";
+            $loop[] = "    }";
+        }
         $loop[] = "    {$total} += (int)({$result}['rowCount'] ?? 0);";
         if ($kind === CompiledDml::INSERT) {
             $loop[] = "    if (array_key_exists('lastInsertId', {$result}) && {$result}['lastInsertId'] !== null) {";
@@ -287,7 +347,7 @@ PHP;
             $label = var_export('select ' . $statement->id, true);
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlExecution::appendLock({$client}, {$lock}, {$sql}, {$label}, {$clauses}{$dialect});";
         }
-        if ($bindVar === $bind && !($statement instanceof CompiledDml && $statement->singleRow !== null)) {
+        if ($bindVar === $bind && !($statement instanceof CompiledDml && $statement->captureBindings)) {
             $lines[] = "{$bind} = {$bind} !== [] ? {$bind} : null;";
         }
         if ($statement instanceof CompiledSelect && $plan->lock !== null) {
@@ -327,7 +387,12 @@ PHP;
         );
         [$lines, $bind] = $this->sql->render($statement, $plan, $context);
         $client = var_export($statement->client, true);
-        array_unshift($lines, "{$context->client} = \$this->clientRegistry->get({$client});");
+        $connection = "\$this->clientRegistry->get({$client})";
+        $key = $statement->insert->selectKey;
+        if ($key->scope !== null || $key->dialects !== []) {
+            $connection = "\\Archetype\\Database\\ReadWriteSplitClient::primaryOf({$connection})";
+        }
+        array_unshift($lines, "{$context->client} = {$connection};");
         if ($bind === $context->bind) {
             $bind = "{$bind} !== [] ? {$bind} : null";
         }
@@ -358,10 +423,15 @@ PHP;
         if (!$statement instanceof CompiledDml) {
             return $lines;
         }
+        $keyDialects = $statement->insert->selectKey->dialects ?? [];
+        if ($keyDialects !== [] && $this->context->mapping->dialect === null) {
+            $allowed = PhpLiteral::renderStringList($keyDialects);
+            $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertSelectKeyDialect({$client}, {$allowed}, {$contextExpr});";
+        }
         if ($statement->bulkParam !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_BULK, {$contextExpr});";
         }
-        if ($statement->insert?->upsertDialect !== null) {
+        if ($statement->insert?->upsert !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_UPSERT, {$contextExpr});";
         }
         if ($statement->insert?->returning !== null) {

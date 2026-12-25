@@ -71,7 +71,7 @@ final class HydrationPlanner
         $mapId = $map->getId();
         $reads = $columns === null ? ($required->embedded[$mapId] ?? []) : ($required->results[$mapId] ?? []);
         $build = $columns === null ? isset($targets->embedded[$mapId]) : isset($targets->build[$mapId]);
-        $refresh = $columns !== null && isset($targets->refresh[$mapId]);
+        $hydrateExisting = $columns !== null && isset($targets->hydrateExisting[$mapId]);
         $embedded = $columns->embedded ?? [];
         $access = new PropertyAccessPlanner($map);
         $class = $access->class;
@@ -81,6 +81,7 @@ final class HydrationPlanner
             || !$class->isInstantiable() || $class->getConstructor() !== null);
         $bindHydrator = $columns !== null && ($class === null || MappedProperty::bindingScope($class) !== null);
         $parameters = array_flip($constructor ?? []);
+        $customWrite = false;
         $properties = $paths = [];
         $fields = $map->getFields();
         foreach ([...$fields, ...$embedded] as $member) {
@@ -89,11 +90,12 @@ final class HydrationPlanner
             $slot = $class === null ? null : MappedProperty::find($class, $property);
             $owner = $slot?->getDeclaringClass()->getName();
             $write = PropertyAccessPlanner::field($mapper, $map, $property);
+            $customWrite = $customWrite || $write->setter !== null || $slot?->hasHooks() || $slot === null;
             $privateParent = $write->setter === null && $owner !== $class?->getName()
                 && ($slot?->isPrivate() || $slot?->isPrivateSet());
             $position = $parameters[$property] ?? null;
             $afterConstruction = $build && $position === null;
-            if ($afterConstruction || $refresh) {
+            if ($afterConstruction || $hydrateExisting) {
                 // Builders and writes to private parent slots happen outside the hydrator's scope.
                 $bound = $bindHydrator && !$privateParent && (!$afterConstruction || $constructor === null);
                 $access->checkWrite($write, bound: $bound, slot: $slot);
@@ -102,17 +104,14 @@ final class HydrationPlanner
             if (isset($reads[$property]) || $id) {
                 $paths[$property] = $access->mappedRead(
                     $mapper, $property, $slot, $field,
-                    alsoBound: $bindHydrator && $id && ($refresh || ($build && $constructor === null)),
+                    alsoBound: $bindHydrator && $id && ($hydrateExisting || ($build && $constructor === null)),
                 );
             }
-            $preserve = $id && ($write->byReference
-                || ($position !== null && PropertyAccessPlanner::byReference($class?->getConstructor(), $position)));
             $properties[$property] = new HydratedProperty(
                 $write->setter,
                 $privateParent,
                 $slot?->isReadOnly() ? $owner : null,
                 $id && ($paths[$property]->method !== null || $write->setter !== null || $slot?->hasHooks()),
-                $preserve,
                 ScalarType::tryFrom($field?->getCast() ?? ''),
             );
         }
@@ -130,8 +129,28 @@ final class HydrationPlanner
             }
         }
         $aliases = $columns?->names() ?? array_map(static fn(FieldMapIr $field): string => $field->getColumn(), $fields);
+        $initial = [];
+        if (($customWrite || $constructor !== null) && $columns !== null && ($build || $hydrateExisting) && $class !== null) {
+            // Plain hydration leaves all other slots at their PHP defaults. A constructor or
+            // setter may establish different initial values before the application sees the object.
+            do {
+                foreach ($class->getProperties() as $slot) {
+                    $name = $slot->getName();
+                    if (!$slot->isStatic() && !$slot->isVirtual() && !isset($properties[$name])) {
+                        $initial[$name] = true;
+                    }
+                }
+                $class = $class->getParentClass();
+            } while ($class !== false);
+        }
+        // On reuse a setter can also touch a mapped property skipped because it was read earlier.
+        // The constructor never runs on this path.
+        $completion = $customWrite && $hydrateExisting && $map instanceof ResultMapIr
+            ? array_values(array_diff(array_keys($initial + $properties), $map->getIdProperties()))
+            : [];
         return new HydrationPlan(
             $map, $embedded, $aliases, $constructor, $allocateWithReflection, $bindHydrator, $properties, $paths,
+            array_keys($initial), $completion,
         );
     }
 

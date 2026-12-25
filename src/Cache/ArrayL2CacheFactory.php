@@ -14,15 +14,19 @@ final class ArrayL2CacheFactory implements L2CacheFactory
     private ?ArrayQueryCache $queries = null;
 
     private readonly ArrayCacheStore $store;
+    private readonly string $namespace;
 
     public function __construct(
         private readonly RegionsConfiguration $configuration,
-        private readonly string $namespace = 'archetype:l2',
+        ?string $namespace = null,
         ?ArrayCacheStore $store = null,
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
         private readonly int $lockRetryDelayUs = 1000
     ) {
+        $this->namespace = $store === null && $namespace === null
+            ? 'local'
+            : RegionKeySpace::requireNamespace($namespace ?? '');
         $this->store = $store ?? new ArrayCacheStore();
     }
 

@@ -5,6 +5,14 @@ namespace Archetype\Tool;
 
 final class SchemaOptions
 {
+    /** @var 'up'|'down' */
+    public readonly string $direction;
+
+    /** @var 'up'|'down' */
+    public string $oppositeDirection {
+        get => $this->direction === 'up' ? 'down' : 'up';
+    }
+
     public function __construct(
         public readonly string $action,
         public readonly ?string $db = null,
@@ -46,7 +54,8 @@ final class SchemaOptions
          * Hook security policy (apply-only):
          * - any: allow any executable hook path (default, backwards compatible).
          * - repo: allow only hooks within repoRoot.
-         * - repo-strict: repo + deny world-writable hooks + (if available) require hook owner == current euid.
+         * - repo-strict requires readable permissions and a verified owner matching the POSIX effective UID,
+         *   including UID 0. It applies repo restrictions and rejects group or other write access.
          */
         public readonly string $hookPolicy = 'any',
         /** @var list<string> */
@@ -59,5 +68,6 @@ final class SchemaOptions
         /** @var list<string> */
         public readonly array $toMapping = [],
     ) {
+        $this->direction = $action === 'apply' && $rollback ? 'down' : 'up';
     }
 }

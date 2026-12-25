@@ -57,9 +57,10 @@ final class SqlTextProcessor
         // No delimited text or comments. Keep the common path out of the lexer.
         $plain = strpbrk($sql, "'\"`/$-[") === false;
         $pgBlocks = $dialect === SqlDialect::PgSql && str_contains($sql, '/*');
+        $fixedDollar = $dialect !== null && SqlLexicalRules::mayHaveDollarQuote($sql);
         $auto = $modes === null ? $dialect === null : count($modes) > 1;
         $nested = !$plain && $auto ? SqlLexer::nestedCommentOffset($sql) : null;
-        if (!$placeholders && ($plain || (!$pgBlocks && $nested === null && !$bounded
+        if (!$placeholders && ($plain || (!$fixedDollar && !$pgBlocks && $nested === null && !$bounded
             && !str_contains($sql, '--') && !SqlLexicalRules::hasBackslashQuotes($sql)))) {
             return new SqlTextNode($sql, []);
         }
@@ -83,6 +84,9 @@ final class SqlTextProcessor
                 $result = $sql;
             } elseif ($plain) {
                 $result = $reader->replace($sql, 0);
+            } elseif ($fixedDollar) {
+                $spans = SqlLexer::scan($sql, SqlScan::Fragments, $dialect->lexerMode());
+                $result = $reader->read($sql, $spans, $beforeDynamicTag, $bounded);
             } elseif ($pgBlocks && (!str_contains($sql, '--') || SqlLexer::nestedCommentOffset($sql) !== null)) {
                 // Use the PostgreSQL reader directly. Only a dialect-dependent dash
                 // expression without nesting still needs the shared method signature.
@@ -143,18 +147,18 @@ final class SqlTextProcessor
     ): void {
         $positional = str_contains($sql, '?');
         $colon = str_contains($sql, ':');
-        $sqlite = SqlLexicalRules::mayHaveSqliteParameters($sql);
-        if (!$colon && !$sqlite && !$positional) {
-            return;
-        }
         $modes ??= $dialect === null ? SqlLexicalRules::MODES : [$dialect->lexerMode()];
         $auto = count($modes) > 1;
-        if (!$positional && !$colon) {
-            $modes = in_array('sqlite', $modes, true) ? ['sqlite'] : [];
-        } elseif (!$positional && !$sqlite) {
+        // For ordinary :name alone it suffices to compare quotes and comments.
+        // SQLite also binds :::name, even when all dialects agree on the quoted spans.
+        if ($auto && $colon && !$positional && !SqlLexicalRules::mayHaveSqliteColonName($sql)
+            && !SqlLexicalRules::mayHaveParameterPrefix($sql, 'portable')) {
             $modes = SqlLexicalRules::distinctModes($sql, $modes);
         }
         foreach ($modes as $mode) {
+            if (!$positional && !$colon && !SqlLexicalRules::mayHaveParameterPrefix($sql, $mode)) {
+                continue;
+            }
             foreach (SqlLexer::scan($sql, SqlScan::MapperParameters, $mode) as $at => $name) {
                 throw self::locate(self::driverParameterError($sql[$at] . $name, $auto, $context), $sources, $at);
             }
@@ -168,6 +172,10 @@ final class SqlTextProcessor
         $message = "{$context} uses '{$marker}' directly. Declare the input as '#{{$input}}' in the SQL body";
         if ($marker[0] === '?') {
             return new MappingException($message . ". For PostgreSQL operators use '??' with --dialect pg");
+        }
+        if ($auto && $marker[0] === '$' && ctype_digit($name[0])) {
+            return new MappingException($message . '. PostgreSQL and SQLite support numbered parameters.'
+                . ' For a MySQL identifier select --dialect mysql or --dialect mariadb');
         }
         $hint = match ($marker[0]) {
             '@' => 'For session variables select --dialect mysql or --dialect mariadb',
@@ -214,15 +222,15 @@ final class SqlTextProcessor
         $complete = false;
         // Quotes change whether a name exists at all. Never infer input names
         // from a different string literal when the build already chose its syntax.
-        $brackets = SqlLexicalRules::variesOnSqlite($sql);
+        $sqliteSpecific = SqlLexicalRules::variesOnSqlite($sql);
         $escapes = SqlLexicalRules::hasBackslashQuotes($sql);
         $modes = match (true) {
-            $target !== null && ($escapes || $brackets) => [$target->lexerMode()],
-            $brackets => SqlLexicalRules::MODES,
+            $target !== null && ($escapes || $sqliteSpecific) => [$target->lexerMode()],
+            $sqliteSpecific => SqlLexicalRules::MODES,
             default => ['standard', 'mysql'],
         };
         foreach ($modes as $dialect) {
-            $check = $bounded || $escapes || ($brackets && $dialect === 'sqlite')
+            $check = $bounded || $escapes || ($sqliteSpecific && $dialect === 'sqlite')
                 || ($target === SqlDialect::PgSql && $dialect === 'standard' && str_contains($sql, '/*'));
             $spans = SqlLexer::scan($sql, $check ? SqlScan::Fragments : SqlScan::Spans, $dialect);
             if ($check) {

@@ -60,13 +60,13 @@ final class SeedCommand extends ScriptCommand
         if ($result->dryRun) {
             $output->writeln('Found ' . count($result->files) . ' file(s):');
             foreach ($result->files as $file) {
-                $output->writeln('  - ' . $file);
+                $this->writeLine($output, '  - ' . $file);
             }
             return;
         }
 
         foreach ($result->appliedFiles as $fileResult) {
-            $output->writeln('Seeding ' . $fileResult->path . ' (' . $fileResult->statements . ' statements)');
+            $this->writeLine($output, 'Seeding ' . $fileResult->path . ' (' . $fileResult->statements . ' statements)');
         }
         $output->writeln('Done. Statements executed: ' . $result->totalStatements);
     }

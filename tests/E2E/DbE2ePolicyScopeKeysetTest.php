@@ -3,8 +3,7 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Pagination\Mixed\PostOrder;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PolicyScopeKeyset\AuthorKeyset;
 use Archetype\E2E\PolicyScopeKeyset\PolicyScopeKeysetRegistry;
@@ -28,8 +27,10 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $root = dirname(__DIR__, 2);
-        $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
-        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        GeneratedClasses::loadXml(
+            $root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml',
+            $root . '/tests/fixtures/xml/codegen/codegen-pagination-mixed.xml',
+        );
     }
 
     protected function tearDown(): void
@@ -114,6 +115,27 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
         );
         $rows = $this->registry->get('default')->select($query['sql'], $query['bind']);
         self::assertSame([5, 4], array_map('intval', array_column($rows, 'id')));
+    }
+
+    /** @dataProvider engines */
+    public function testMixedKeysetMatchesTheCompleteOrderWithNativeBindings(string $driver): void
+    {
+        $this->repository($driver);
+        $db = $this->registry->get('default');
+        $db->update('UPDATE ' . self::TABLE . " SET title = 'same' WHERE id IN (2, 4)");
+        $sql = 'SELECT author_id AS author, status, title, id FROM ' . self::TABLE . ' WHERE id > :__page3';
+        $bind = [':__page3' => 0];
+        $rows = $db->select($sql . ' ORDER BY author_id ASC, status DESC, title ASC, id DESC', $bind);
+        $page = (new PostOrder())->limit(1);
+        foreach ($rows as $row) {
+            $query = $page->apply($sql, $bind);
+            self::assertSame([$row], $db->select($query['sql'], $query['bind']));
+            $page->after($row);
+        }
+        $query = $page->apply($sql, $bind);
+        self::assertSame([], $db->select($query['sql'], $query['bind']));
+        self::assertCount(9, $query['bind']);
+        self::assertArrayHasKey('__page3_1', $query['bind']);
     }
 
     /** @dataProvider engines */

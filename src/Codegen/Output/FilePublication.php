@@ -3,58 +3,61 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Output;
 
-/** @internal Publish verified local files under the caller's directory lock. */
-final class FilePublication
+/** @internal Stage and install a checked set, with an optional final report on its own filesystem. */
+final readonly class FilePublication
 {
+    public function __construct(private PublicationPaths $paths)
+    {
+    }
+
     /**
-     * The caller owns the manifest, directory layout and any final, standalone replacement.
-     * A last replacement can be on a different filesystem. Nothing fallible follows its rename
-     * until the set is committed, so the old file need never be moved out of the way.
-     *
      * @param array<string,string> $writes Destination => contents, in installation order.
      * @param array<string,array{string,string}> $backups Destination => [backup path, previous SHA-256].
-     * @param array{path:string,tmp:string,contents:string}|null $last
+     * @param array{path:string,contents:string,previous:?string}|null $last
+     * @return list<string> Backups retained after commit.
      */
-    public static function publish(string $stage, array $writes, array $backups, ?array $last = null): void
+    public function publish(?string $stage, array $writes, array $backups, ?array $last = null): array
     {
         $staged = $saved = $installed = [];
         try {
             foreach ($writes as $path => $contents) {
                 $tmp = $stage . DIRECTORY_SEPARATOR . 'new-' . count($staged);
-                self::stage($path, $tmp, $contents, $staged);
+                $this->stage($path, $tmp, $contents, $staged);
             }
             if ($last !== null) {
-                self::stage($last['path'], $last['tmp'], $last['contents'], $staged);
+                // Exclusive creation also coordinates report-only writers. The final
+                // rename consumes the temporary file and releases the reservation.
+                $path = $last['path'];
+                $tmp = PublicationPaths::reportTemporary($path);
+                $this->stage($path, $tmp, $last['contents'], $staged);
             }
 
             foreach ($backups as $path => [$backup, $hash]) {
-                if (OutputDirectory::exists($backup)) {
-                    throw new OutputException("Unexpected backup during publication: {$backup}");
-                }
-                self::move($path, $backup);
-                $saved[$path] = $backup;
-                if (OutputDirectory::hash($backup) !== $hash) {
+                $this->paths->move($path, $backup, $hash);
+                $saved[$path] = [$backup, $hash];
+                $this->paths->checkDirectory(dirname($backup));
+                $actual = $this->paths->hash($backup);
+                if ($actual !== $hash) {
+                    // An edit during rename belongs back at the original path, provided
+                    // that the moved file is still the one we just inspected.
+                    $saved[$path] = [$backup, $actual];
                     throw new OutputException("File changed during publication: {$path}");
                 }
             }
 
-            foreach ($writes as $path => $contents) {
-                if (OutputDirectory::exists($path)) {
-                    throw new OutputException("Unexpected file during publication: {$path}");
-                }
-                self::move($staged[$path], $path);
+            foreach ($writes as $path => $_) {
+                [$tmp, $digest] = $staged[$path];
+                $this->paths->move($tmp, $path, $digest);
                 unset($staged[$path]);
-                $installed[$path] = $contents;
+                $installed[$path] = $digest;
             }
             if ($last !== null) {
                 $path = $last['path'];
-                if (OutputDirectory::exists($path) && !OutputDirectory::isRegularFile($path)) {
-                    throw new OutputException("Expected a regular, unlinked output file: {$path}");
-                }
-                self::move($last['tmp'], $path);
+                [$tmp, $digest] = $staged[$path];
+                $this->paths->move($tmp, $path, $digest, $last['previous']);
             }
         } catch (\Throwable $failure) {
-            $failed = self::rollback($installed, $saved, $staged);
+            $failed = $this->rollback($installed, $saved, $staged);
             if ($failed !== []) {
                 throw new OutputException(
                     'Incomplete rollback: ' . $failure->getMessage(),
@@ -63,42 +66,35 @@ final class FilePublication
                     details: $failed,
                 );
             }
-            if ($failure instanceof OutputException) {
-                throw $failure;
-            }
-            throw new OutputException($failure->getMessage(), io: true, previous: $failure);
+            throw $failure;
         }
 
-        // Once committed, never roll back a subset just because cleanup failed.
+        // Committed. Nothing after the last rename can trigger a partial rollback.
         $retained = [];
-        foreach ($saved as $backup) {
-            if (!self::remove($backup)) {
+        foreach ($saved as [$backup, $digest]) {
+            if (!$this->paths->remove($backup, $digest)) {
                 $retained[] = $backup;
             }
         }
-        if ($retained !== []) {
-            throw new OutputException('Published files but could not remove backups:', io: true, details: $retained);
-        }
+        return $retained;
     }
 
-    /** @param array<string,string> $staged Destination => temporary path. */
-    private static function stage(string $path, string $tmp, string $contents, array &$staged): void
+    /** @param array<string,array{string,string}> $staged Destination => temporary path and digest. */
+    private function stage(string $path, string $tmp, string $contents, array &$staged): void
     {
+        $this->paths->checkDirectory(dirname($tmp));
         $stream = @fopen($tmp, 'xb');
         if ($stream === false) {
-            throw new OutputException("Cannot stage file: {$path}", io: true);
+            throw new OutputException("Cannot stage file: {$path} (temporary file: {$tmp})", io: true);
         }
-        // Only files we created belong to this publication. Apply permissions before writing
-        // any bytes, including for a temporary file alongside a private report.
-        $staged[$path] = $tmp;
+        $staged[$path] = [$tmp, hash('sha256', '')];
         try {
-            if (is_file($path)) {
-                $mode = @fileperms($path);
-                if ($mode === false || !@chmod($tmp, $mode & 0777)) {
-                    throw new OutputException("Cannot preserve permissions for: {$path}", io: true);
-                }
-            }
+            $this->paths->opened($tmp, $stream, $path);
             $written = @fwrite($stream, $contents);
+            if ($written !== false) {
+                // Rollback may only remove the bytes we actually wrote, even on a short write.
+                $staged[$path][1] = hash('sha256', $written === strlen($contents) ? $contents : substr($contents, 0, $written));
+            }
         } finally {
             $closed = @fclose($stream);
         }
@@ -107,66 +103,33 @@ final class FilePublication
         }
     }
 
-    private static function move(string $from, string $to): void
-    {
-        if (!@rename($from, $to)) {
-            throw new OutputException("Cannot move file from {$from} to {$to}", io: true);
-        }
-    }
-
     /**
-     * @param array<string,string> $installed Destination => new contents.
-     * @param array<string,string> $saved Destination => backup path.
-     * @param array<string,string> $staged Destination => temporary path.
+     * @param array<string,string> $installed Destination => installed SHA-256.
+     * @param array<string,array{string,string}> $saved Destination => backup path and digest.
+     * @param array<string,array{string,string}> $staged Destination => temporary path and digest.
      * @return list<string> All outstanding recovery steps, one path per message.
      */
-    private static function rollback(array $installed, array $saved, array $staged): array
+    private function rollback(array $installed, array $saved, array $staged): array
     {
         $failed = [];
-        foreach (array_reverse($installed, true) as $path => $contents) {
-            if (!self::remove($path, $contents)) {
+        foreach (array_reverse($installed, true) as $path => $digest) {
+            if (!$this->paths->remove($path, $digest)) {
                 $failed[] = "Cannot remove installed file: {$path}";
             }
         }
-        foreach ($saved as $path => $backup) {
-            if (!self::restore($backup, $path)) {
+        foreach ($saved as $path => [$backup, $digest]) {
+            try {
+                $this->paths->move($backup, $path, $digest);
+            } catch (\Throwable) {
                 $failed[] = "Cannot restore: {$path}";
                 $failed[] = "Backup: {$backup}";
             }
         }
-        foreach ($staged as $tmp) {
-            if (!self::remove($tmp)) {
+        foreach ($staged as [$tmp, $digest]) {
+            if (!$this->paths->remove($tmp, $digest)) {
                 $failed[] = "Cannot remove staged file: {$tmp}";
             }
         }
         return $failed;
-    }
-
-    private static function restore(string $backup, string $path): bool
-    {
-        try {
-            return !OutputDirectory::exists($path) && @rename($backup, $path);
-        } catch (\Throwable) {
-            // A throwing error handler must not prevent other restorations.
-            return false;
-        }
-    }
-
-    private static function remove(string $path, ?string $installed = null): bool
-    {
-        try {
-            // Only a failed publication pays for rechecking what it installed.
-            if ($installed !== null) {
-                if (!OutputDirectory::exists($path)) {
-                    return true;
-                }
-                if (OutputDirectory::hash($path) !== hash('sha256', $installed)) {
-                    return false;
-                }
-            }
-            return @unlink($path);
-        } catch (\Throwable) {
-            return false;
-        }
     }
 }

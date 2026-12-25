@@ -40,6 +40,7 @@ final readonly class MapperMethodRenderer
         }
 
         $signature = $parameters->declaration;
+        $parameters = $this->context->executionParameters($statement);
         $scope = $parameters->scope();
         $body = $this->renderDmlBody($statement, $parameters, $scope);
         $guards = '';
@@ -50,46 +51,57 @@ final readonly class MapperMethodRenderer
                 ? "        if (\${$argument} !== null) {\n            {$require}\n        }\n"
                 : "        {$require}\n";
         }
-        if ($statement->invalidatesLookups) {
-            $inner = '';
+        $inner = '';
+        if ($statement->invalidatesLookups && $statement->helper !== null) {
             $helper = $statement->helper;
-            if ($helper !== null) {
-                $inner = <<<PHP
+            // A graph supplies its own position list and maintains child identities.
+            $extra = $statement->trackedBulk !== null ? ", ?array &{$scope->local('__written')} = null" : '';
+            if ($statement->trackedBulk !== null && $statement->trackedBulk->graphIds !== []) {
+                $extra .= ", array {$scope->local('__bulkKeys')} = []";
+            }
+            if (isset($this->context->mapping->writes->graphKeys[$statement->id])) {
+                $extra .= ", array {$scope->local('__expectedKeys')} = []";
+            }
+            if ($statement->confirmGraphRow) {
+                $extra .= ", bool {$scope->local('__confirmRow')} = false";
+            }
+            $inner = <<<PHP
 
 
-    private function {$helper}({$signature}){$returnDecl}
+    private function {$helper}({$parameters->declaration}{$extra}){$returnDecl}
     {
 {$body}
     }
 PHP;
-                $return = $statement->returnType === 'void' ? '' : 'return ';
-                $body = "        {$return}\$this->{$helper}({$parameters->arguments});";
-                $scope = $parameters->scope();
-            }
+            $return = $statement->returnType === 'void' ? '' : 'return ';
+            $body = "        {$return}\$this->{$helper}({$parameters->arguments});";
+            $scope = $parameters->scope();
+        }
+        if ($statement->invalidatesLookups && $statement->trackedBulk === null) {
             $invalidate = $scope->fresh('__invalidate');
-            $targets = PhpLiteral::renderStringList(array_keys($this->context->mapping->writes->graph->lookupWriteTargets));
-            $client = var_export($statement->client, true);
+            $prepare = $this->prepareInvalidation(WriteStateRenderer::transactionExpr($statement->client));
             $body = '    ' . str_replace("\n", "\n    ", $body);
-            return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-{$guards}        {$invalidate} = \$this->context->prepareInvalidation({$targets}, \$this->dataAccess->transactionExecutor({$client}));
+            $body = <<<PHP
+        {$invalidate} = {$prepare};
         try {
 {$body}
         } finally {
-            if ({$invalidate} !== null) {
-                {$invalidate}();
-            }
+            {$invalidate}?->__invoke();
         }
-    }{$inner}
 PHP;
         }
         return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
 {$guards}{$body}
-    }
+    }{$inner}
 PHP;
+    }
+
+    private function prepareInvalidation(string $executor): string
+    {
+        $targets = PhpLiteral::renderStringList(array_keys($this->context->mapping->writes->graph->lookupWriteTargets));
+        return "\$this->context->prepareInvalidation({$targets}, {$executor})";
     }
 
     private function renderDmlBody(
@@ -101,41 +113,13 @@ PHP;
         $evictions = new CollectionMutationRenderer(
             $this->context, $this->access, $this->l2CacheSyncRenderer, $scope,
         );
-        [$before, $after, $snapshots] = $evictions->renderDirect($statement);
-        $args = $snapshots === [] ? $parameters->arguments : $parameters->forward($snapshots);
         $writer = new CodeWriter(baseIndent: 8);
         $parameter = $statement->insert?->selectKey?->keyFromParam;
         $provided = $parameter === null ? null : $this->renderScalarKey($writer, $scope, $statement, '$' . $parameter);
-        $singleRow = [];
-        if ($statement->singleRow !== null) {
-            $state = new WriteStateRenderer(
-                $this->context, $this->access, $this->context->mapping->writes, $this->l2CacheSyncRenderer, $scope,
-            );
-            [$prepare, $arguments, $singleRow] = $state->renderDirectUpdate($statement->singleRow, $statement->client, $result);
-            $writer->addLines($prepare);
-            $args .= ', ' . $arguments;
-        }
-        $writer->addLines($before);
         $assign = $statement->result === DmlResult::Void && !$statement->checkRowCount ? '' : "{$result} = ";
-        $call = "{$assign}\$this->dataAccess->{$statement->id}({$args});";
-        if ($statement->singleRow === null) {
-            $writer->line($call);
-        } else {
-            $type = $this->context->identityTypeLiteral($statement->singleRow->map);
-            $writer->line('try {');
-            $writer->line("    {$call}");
-            $writer->line('} finally {');
-            $writer->line("    \$this->context->checkUpdateScope({$type}, {$scope->local('__key')}, {$scope->local('__writeScope')});");
-            $writer->line('}');
-        }
-        if ($statement->checkRowCount && $after !== []) {
-            $writer->line("if ({$result}['rowCount'] > 0) {");
-            $writer->indent(static fn(CodeWriter $writer) => $writer->addLines($after));
-            $writer->line('}');
-        } else {
-            $writer->addLines($after);
-        }
-        $writer->addLines($singleRow);
+        $args = $statement->trackedBulk !== null
+            ? $this->renderTrackedBulkCall($writer, $statement, $parameters, $scope, $evictions, $assign)
+            : $this->renderOrdinaryCall($writer, $statement, $parameters, $scope, $evictions, $assign, $result);
 
         match ($statement->result) {
             DmlResult::Row, DmlResult::Rows, DmlResult::Entity, DmlResult::Entities, DmlResult::Assign =>
@@ -148,6 +132,140 @@ PHP;
             DmlResult::RowCount => $writer->line("return {$result}['rowCount'];"),
         };
         return $writer->toString();
+    }
+
+    private function renderOrdinaryCall(
+        CodeWriter $writer,
+        CompiledDml $statement,
+        StatementParameters $parameters,
+        MethodScope $scope,
+        CollectionMutationRenderer $evictions,
+        string $assign,
+        string $result,
+    ): string {
+        [$before, $after, $snapshots] = $evictions->renderDirect($statement);
+        if ($statement->guardBindings && $before !== []) {
+            $before = WriteStateRenderer::guardSetup($scope, WriteStateRenderer::transactionExpr($statement->client), $before);
+        }
+        $args = $snapshots === [] ? $parameters->arguments : $parameters->forward($snapshots);
+        if ($statement->direct->needsBindings) {
+            $args .= ($args === '' ? '' : ', ') . $scope->local('__bound');
+        }
+        $singleRow = [];
+        if ($statement->singleRow !== null || !$statement->direct->isEmpty()) {
+            $state = new WriteStateRenderer(
+                $this->context, $this->access, $this->context->mapping->writes, $this->l2CacheSyncRenderer, $scope,
+            );
+            if ($statement->singleRow !== null) {
+                [$prepare, $arguments, $singleRow] = $state->renderDirectUpdate($statement->singleRow, $statement->client, $result);
+                $args .= ', ' . $arguments;
+                if ($after !== []) {
+                    $writeScope = $scope->local('__writeScope');
+                    $prepare[] = "{$scope->local('__cacheTx')} = {$writeScope}->level > 0 ? {$writeScope}->executor : null;";
+                }
+                $writer->addLines($prepare);
+            } else {
+                // Looking up the previous owner can run application code.
+                array_push($before, ...$state->prepareWrite(WriteStateRenderer::transactionExpr($statement->client), $after !== []));
+                if ($statement->direct->entityKeys !== []) {
+                    $after = [...$state->renderUpsert($statement->direct), ...$after];
+                }
+            }
+        }
+        $callArgs = $args . $evictions->expectedKeys($statement);
+        $writer->addLines($before);
+        $call = "{$assign}\$this->dataAccess->{$statement->id}({$callArgs});";
+        if ($statement->singleRow === null) {
+            $writer->line($call);
+        } else {
+            $type = $this->context->identityTypeLiteral($statement->singleRow->map);
+            $writer->line('try {');
+            $writer->line("    {$call}");
+            $writer->line('} finally {');
+            $writer->line("    \$this->context->checkUpdateScope({$type}, {$scope->local('__key')}, {$scope->local('__writeScope')});");
+            $writer->line('}');
+        }
+        if ($statement->confirmGraphRow) {
+            $writer->line("if ({$scope->local('__confirmRow')} && {$result}['rowCount'] !== 1) {");
+            $writer->line("    throw new \\RuntimeException('Expected one row for {$statement->id}.');");
+            $writer->line('}');
+        }
+        if ($statement->checkRowCount && $after !== []) {
+            $writer->line("if ({$result}['rowCount'] > 0) {");
+            $writer->indent(static fn(CodeWriter $writer) => $writer->addLines($after));
+            $writer->line('}');
+        } else {
+            $writer->addLines($after);
+        }
+        $writer->addLines($singleRow);
+        return $args;
+    }
+
+    /** Capture the input once. A graph supplies a progress list and owns its identity changes. */
+    private function renderTrackedBulkCall(
+        CodeWriter $writer,
+        CompiledDml $statement,
+        StatementParameters $parameters,
+        MethodScope $scope,
+        CollectionMutationRenderer $evictions,
+        string $assign,
+    ): string {
+        [$before, $after, $snapshots, $register] = $evictions->renderDirect($statement);
+        $name = $statement->trackedBulk->parameter;
+        $items = $snapshots[$name] ?? null;
+        if ($items === null) {
+            // A graph can track child identities without caching a collection.
+            $source = '$' . $name;
+            $items = $snapshots[$name] = $scope->fresh('__items');
+            $writer->line("{$items} = is_array({$source}) ? {$source} : iterator_to_array({$source}, false);");
+        }
+        $written = $scope->local('__written');
+        $args = $parameters->forward($snapshots) . ', ' . $written;
+        if ($statement->trackedBulk->needsKeys) {
+            $keys = $scope->local('__bulkKeys');
+            if ($statement->helper === null || $statement->trackedBulk->graphIds === []) {
+                $writer->line("{$keys} = [];");
+            }
+            $args .= ', ' . $keys;
+        }
+        $tx = WriteStateRenderer::transactionExpr($statement->client);
+        if ($statement->helper !== null && $before !== []) {
+            // A graph already reserved the child IDs. Reading a collection
+            // owner must not move its SQL into a different transaction.
+            $before = WriteStateRenderer::guardSetup($scope, $tx, $before, "{$written} !== null");
+        }
+        $writer->addLines($before);
+        if ($after !== []) {
+            $writer->line("{$scope->local('__tx')} = {$tx};");
+            $tx = $scope->local('__tx');
+            $hooks = $scope->local('__cacheTx');
+            $writer->line("{$hooks} = {$items} === [] ? null : \\Archetype\\Database\\TransactionScope::activeHooks({$tx});");
+        }
+        $invalidate = null;
+        if ($statement->invalidatesLookups) {
+            $invalidate = $scope->fresh('__invalidate');
+            $direct = $statement->helper === null ? '' : "{$written} === null && ";
+            $writer->line("{$invalidate} = {$direct}{$items} !== [] ? " . $this->prepareInvalidation($tx) . ' : null;');
+        }
+        $writer->line("{$written} = [];");
+        $writer->addLines($register);
+        $writer->line('try {');
+        $writer->line("    {$assign}\$this->dataAccess->{$statement->id}({$args});");
+        $writer->line('} finally {');
+        $changed = $scope->local('__changed');
+        $writer->line("    {$changed} = {$written} !== [];");
+        if ($invalidate !== null) {
+            $writer->line("    {$invalidate}?->__invoke({$changed});");
+        }
+        if ($after !== []) {
+            $writer->line("    if ({$changed}) {");
+            foreach ($after as $line) {
+                $writer->line('        ' . $line);
+            }
+            $writer->line('    }');
+        }
+        $writer->line('}');
+        return $args;
     }
 
     private function renderReturningRows(

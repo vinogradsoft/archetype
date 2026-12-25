@@ -26,6 +26,8 @@ final readonly class HydrationPlan
      * @param bool $allocateWithReflection Bypassing a possible constructor requires reflection.
      * @param bool $bindHydrator Whether the row hydrator runs in the mapped class's scope.
      * @param array<string, HydratedProperty> $properties In assignment order.
+     * @param list<string> $initialProperties Unmapped slots a constructor or setter could initialize.
+     * @param list<string> $completionProperties Slots a setter or hook could affect when completing a partial read.
      */
     public function __construct(
         public ResultMapIr|EmbeddableMapIr $map,
@@ -36,6 +38,8 @@ final readonly class HydrationPlan
         public bool $bindHydrator,
         public array $properties,
         public array $paths,
+        public array $initialProperties,
+        public array $completionProperties,
     ) {
         $this->loaded = array_fill_keys(array_keys($properties), true);
         $this->nullPolicy = match (true) {

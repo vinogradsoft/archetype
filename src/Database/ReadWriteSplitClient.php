@@ -29,6 +29,15 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
         $this->clock = $clock instanceof \Closure ? $clock : \Closure::fromCallable($clock ?? static fn (): int => hrtime(true));
     }
 
+    /** @internal A key lookup belongs to the write even outside a transaction or sticky window. */
+    public static function primaryOf(Client $client): Client
+    {
+        while ($client instanceof self) {
+            $client = $client->primary;
+        }
+        return $client;
+    }
+
     /**
      * @param DbBindValues|null $bindValues
      * @return DbRows

@@ -5,6 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Cache\FileQueryRevisions;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RevisionMetadata;
 
 final class FileQueryRevisionsTest extends TestCase
 {
@@ -91,6 +92,161 @@ final class FileQueryRevisionsTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('directory is unavailable');
         $revisions->beginInvalidation('users');
+    }
+
+    /** @group security */
+    public function testDirectoryPermissionsAreRecheckedBeforeEachOpen(): void
+    {
+        $revision = $this->writer->current('users');
+        $path = $this->revisionFile();
+        $before = file_get_contents($path);
+        foreach ([0770, 0702] as $mode) {
+            chmod($this->dir, $mode);
+            try {
+                $this->writer->beginInvalidation('users');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('private', $error->getMessage());
+                self::assertSame($before, file_get_contents($path));
+                continue;
+            } finally {
+                chmod($this->dir, 0700);
+            }
+            self::fail('Expected a private directory');
+        }
+        self::assertSame($revision, $this->reader->current('users'));
+    }
+
+    public static function unsafeFiles(): iterable
+    {
+        foreach ([0664, 0602, 0666] as $mode) {
+            foreach (['current', 'beginInvalidation'] as $operation) {
+                yield sprintf('%s %04o', $operation, $mode) => [$operation, $mode];
+            }
+        }
+    }
+
+    /**
+     * @group security
+     * @dataProvider unsafeFiles
+     */
+    public function testFilePermissionsAreRecheckedBeforeEachOpen(string $operation, int $mode): void
+    {
+        $revision = $this->reader->current('users');
+        $path = $this->revisionFile();
+        $before = file_get_contents($path);
+        self::assertTrue(chmod($path, $mode));
+        clearstatcache(true, $path);
+        self::assertSame($mode, fileperms($path) & 0777);
+        $error = null;
+        try {
+            $this->reader->$operation('users');
+        } catch (\RuntimeException $failure) {
+            $error = $failure;
+        }
+        self::assertNotNull($error, 'Accepted a writable revision file');
+        self::assertStringContainsString('group or other', $error->getMessage());
+        clearstatcache(true, $path);
+        self::assertSame($mode, fileperms($path) & 0777);
+        self::assertSame($before, file_get_contents($path));
+        $file = fopen($path, 'r+b');
+        try {
+            self::assertTrue(flock($file, LOCK_EX | LOCK_NB));
+        } finally {
+            fclose($file);
+        }
+        self::assertTrue(chmod($path, 0600));
+        self::assertSame($revision, $this->reader->current('users'));
+    }
+
+    public static function firstAccess(): iterable
+    {
+        foreach ([0077, 0022, 0002] as $mask) {
+            foreach (['current', 'beginInvalidation'] as $operation) {
+                yield sprintf('%s umask %04o', $operation, $mask) => [$operation, $mask];
+            }
+        }
+    }
+
+    /**
+     * @group security
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function testBothPermissionChecksAreRequiredAndCloseRejectedHandles(): void
+    {
+        require_once __DIR__ . '/../Support/RevisionMetadata.php';
+        RevisionMetadata::$mode = 0600;
+        $stamp = $this->reader->current('users');
+        $path = $this->revisionFile();
+        foreach ([[0600, 0664], [0602, 0600]] as [$entry, $opened]) {
+            self::assertTrue(chmod($path, $entry));
+            RevisionMetadata::$mode = $opened;
+            try {
+                $this->writer->beginInvalidation('users');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('group or other', $error->getMessage());
+                self::assertFalse(is_resource(RevisionMetadata::$handle));
+                continue;
+            }
+            self::fail('One of the two permission checks was skipped');
+        }
+        self::assertTrue(chmod($path, 0600));
+        self::assertSame($stamp, $this->reader->current('users'));
+    }
+
+    /**
+     * @group security
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     * @dataProvider firstAccess
+     */
+    public function testFirstOpenChecksTheActualModeBeforeUsingTheFile(string $operation, int $mask): void
+    {
+        umask($mask);
+        $neighbor = $this->dir . '/neighbor';
+        file_put_contents($neighbor, 'untouched');
+        $mode = fileperms($neighbor) & 0777;
+        $error = null;
+        try {
+            $result = $this->writer->$operation('users');
+        } catch (\RuntimeException $error) {
+            $result = null;
+        }
+        $path = $this->revisionFile();
+        clearstatcache();
+        self::assertSame($mask, umask());
+        self::assertSame($mode, fileperms($neighbor) & 0777);
+        self::assertSame('untouched', file_get_contents($neighbor));
+        self::assertSame($mode, fileperms($path) & 0777);
+        if (($mode & 0022) !== 0) {
+            self::assertNotNull($error, 'Used an unsafe new file');
+            self::assertStringContainsString('group or other', $error->getMessage());
+            self::assertSame('', file_get_contents($path));
+            return;
+        }
+        self::assertNull($error);
+        if ($operation === 'beginInvalidation') {
+            self::assertInstanceOf(\Closure::class, $result);
+            self::assertNull($this->reader->current('users'));
+            $result(true);
+        } else {
+            self::assertIsString($result);
+            self::assertSame($result, $this->reader->current('users'));
+        }
+        $stamp = $this->writer->current('users');
+        self::assertIsString($stamp);
+        $this->writer->beginInvalidation('users')(true);
+        self::assertNotSame($stamp, $this->reader->current('users'));
+        self::assertSame($mode, fileperms($path) & 0777);
+    }
+
+    /** @group security */
+    public function testLinkedRevisionRootIsRejectedEvenWithATrailingDot(): void
+    {
+        $alias = $this->dir . '/alias';
+        symlink($this->dir, $alias);
+        $this->expectException(\RuntimeException::class);
+        (new FileQueryRevisions($alias . '/.', 'app'))->current('users');
     }
 
     public static function commitOrder(): iterable

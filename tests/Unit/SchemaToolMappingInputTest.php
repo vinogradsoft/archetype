@@ -87,12 +87,12 @@ XML);
             self::assertSame([], $migration['source'][$addTables ? 'fromMapping' : 'toMapping']);
             self::assertSame($driver, $diff->sqlDiff['driver']);
             self::assertSame($schema, $diff->sqlDiff['schema']);
-            self::assertSame($addTables ? 'auto' : 'manual-only', $migration['rollbackPolicy']['mode']);
-            self::assertSame($diff->sqlDiff['statements'], $migration['statements']['up']);
-            self::assertSame($diff->sqlDiff['rollback'], $migration['statements']['down']);
+            self::assertSame('manual-only', $migration['rollbackPolicy']['mode']);
+            self::assertSame($diff->sqlDiff['up']['statements'], $migration['up']['statements']);
+            self::assertSame($diff->sqlDiff['down']['statements'], $migration['down']['statements']);
 
-            $create = $migration['statements'][$addTables ? 'up' : 'down'];
-            $drop = $migration['statements'][$addTables ? 'down' : 'up'];
+            $create = $migration[$addTables ? 'up' : 'down']['statements'];
+            $drop = $migration[$addTables ? 'down' : 'up']['statements'];
             self::assertSame(str_replace('"', $quote, [
                 'CREATE INDEX "idx_comments_post_id" ON "comments" ("post_id")',
                 'CREATE INDEX "idx_users_status_email" ON "users" ("status", "email")',
@@ -150,8 +150,8 @@ XML);
 
             $sql = $tool->execute(new SchemaOptions(...$inputs, action: 'diff', sql: true, db: 'pg'));
             self::assertSame('pgsql', $sql->sqlDiff['driver']);
-            self::assertContains('DROP TABLE IF EXISTS "users"', $sql->sqlDiff['rollback']);
-            self::assertCount(6, $sql->sqlDiff['statements']);
+            self::assertContains('DROP TABLE IF EXISTS "users"', $sql->sqlDiff['down']['statements']);
+            self::assertCount(6, $sql->sqlDiff['up']['statements']);
         } finally {
             unlink($empty . '/no-meta.xml');
             rmdir($empty);
@@ -168,8 +168,9 @@ XML);
         $migration = $result->plan['migration'];
         self::assertSame($driver, $migration['driver']);
         self::assertSame('weather', $migration['schema']);
-        self::assertSame(['up' => [], 'down' => []], $migration['statements']);
-        self::assertSame([], $result->sqlDiff['manual']);
+        self::assertSame([], $migration['up']['statements']);
+        self::assertSame([], $migration['down']['statements']);
+        self::assertSame([], $result->sqlDiff['up']['manual']);
         self::assertSame(['mode' => 'auto', 'reasons' => []], $migration['rollbackPolicy']);
     }
 

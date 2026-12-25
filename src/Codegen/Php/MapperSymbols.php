@@ -5,9 +5,11 @@ namespace Archetype\Codegen\Php;
 
 use Archetype\Cache\L2CacheApi;
 use Archetype\Codegen\Analysis\MapperFeatures;
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Mapper\AttachMergeMapper;
+use Archetype\Mapper\ContextualWriteGraphMapper;
 use Archetype\Mapper\ManagedMapper;
 use Archetype\Mapper\WriteGraphMapper;
 
@@ -28,7 +30,7 @@ final readonly class MapperSymbols
     /** @var array<string, ResultMapMethods> */
     private array $methods;
 
-    public function __construct(MapperIr $mapper, bool $writeGraph, MapperFeatures $features)
+    public function __construct(MapperIr $mapper, WriteGraph $graph, MapperFeatures $features)
     {
         $this->transactionAccess = $features->transactionAccess;
         $namespace = $mapper->getNamespace();
@@ -54,11 +56,11 @@ final readonly class MapperSymbols
         $this->methods = $methods;
         $this->identityMaps = $identity;
         $this->attachMerge = $identity !== [] && $mapper->getStatement('attach') === null && $mapper->getStatement('merge') === null;
-        $interfaces = [ManagedMapper::class];
+        $interfaces = [$graph->contextual && $graph->enabled ? ContextualWriteGraphMapper::class : ManagedMapper::class];
         if ($this->attachMerge) {
             $interfaces[] = AttachMergeMapper::class;
         }
-        if ($writeGraph) {
+        if ($graph->enabled && !$graph->contextual) {
             $interfaces[] = WriteGraphMapper::class;
         }
         if ($features->queryRegions !== [] || $features->mappedCache) {

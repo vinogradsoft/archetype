@@ -1,0 +1,20 @@
+<mapper namespace="Test\Generated\WriteInput" secretConverter="Test\Integration\WriteInput\Secret">
+  <propertyMap id="DefaultFields" type="Test\Integration\WriteInput\Payload">
+    <property name="token" converter="Test\Integration\WriteInput\Label"/>
+  </propertyMap>
+  <propertyMap id="StorageFields" type="Test\Integration\WriteInput\Payload">
+    <property name="token" secret="true"/>
+    <property name="label" converter="Test\Integration\WriteInput\Label"/>
+    <property name="quantity" cast="int"/>
+  </propertyMap>
+  <writeMap id="Storage" type="\Test\Integration\WriteInput\Payload" propertyMap="StorageFields">
+    <field property="token" column="stored"/>
+    <field property="label" column="label"/>
+    <field property="quantity" column="quantity"/>
+    <field property="raw" column="raw"/>
+  </writeMap>
+  <insert id="save" writeMap="Storage" writeParam="item">
+    INSERT INTO entries (stored, label, quantity, raw)
+    VALUES (#{item.stored}, #{item.label}, #{item.quantity}, #{item.raw})
+  </insert>
+</mapper>

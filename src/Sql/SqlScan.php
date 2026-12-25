@@ -16,13 +16,17 @@ enum SqlScan
     case Parameters;
     /** Driver parameters before the mapper replaces #{...}. */
     case MapperParameters;
-    /** Driver parameters in SQL supplied at execution time. */
+    /** Driver parameters in complete SQL supplied at execution time. Reject ambiguous markers or spans. */
     case RawParameters;
+    /** Nested blocks, continued escape strings and bare CR comment endings for PDO_PGSQL. */
+    case PostgresPrepare;
     case TextParameters;
     case Paths;
     case Dml;
 
-    private const string SPAN_START = "'\"`/$-#";
+    public const string QUOTE_OR_BLOCK = "'\"`/$";
+    private const string SPAN_START = self::QUOTE_OR_BLOCK . '-#';
+    public const string DRIVER_START = self::SPAN_START . ':@[]?';
 
     public static function nestedCharacters(bool $brackets): string
     {
@@ -32,9 +36,9 @@ enum SqlScan
     public function skipCharacters(bool $brackets): ?string
     {
         return match ($this) {
-            self::Spans, self::Comments, self::Fragments, self::Statement, self::TextParameters =>
+            self::Spans, self::Comments, self::Fragments, self::Statement, self::TextParameters, self::PostgresPrepare =>
                 $brackets ? self::SPAN_START . '[' : self::SPAN_START,
-            self::MapperParameters, self::RawParameters => self::SPAN_START . ':@[]?',
+            self::MapperParameters, self::RawParameters => self::DRIVER_START,
             self::Parameters, self::Paths => $brackets ? self::SPAN_START . ':[' : self::SPAN_START . ':',
             default => null,
         };

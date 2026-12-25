@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Planning\MapperWritePlan;
 use Archetype\Codegen\Planning\MapWritePlan;
@@ -16,12 +17,17 @@ final readonly class WriteGraphInterfaceRenderer
         private GeneratorContext $context,
         private MappedStateRenderer $access,
         private MapperWritePlan $plan,
+        private WritePolicyRenderer $policy,
     ) {}
 
     /** @return list<string> */
     public function render(): array
     {
+        $owned = $this->plan->ownedUpdates;
+        $changes = $this->plan->changeMasks;
         return [
+            ...($owned === [] ? [] : ['    public const array OWNED_UPDATES = ' . PhpLiteral::renderArrayLiteral($owned, 4) . ';']),
+            ...($changes === [] ? [] : ['    public const array CHANGE_MASKS = ' . PhpLiteral::renderArrayLiteral($changes, 4) . ';']),
             $this->renderMutation(insert: true),
             $this->renderInterfaceUpdateGraph(),
             $this->renderMutation(insert: false),
@@ -89,7 +95,7 @@ final readonly class WriteGraphInterfaceRenderer
             $names = $this->context->methods($resultMap);
             $method = $insert ? $names->insertGraph : $names->deleteGraph;
             $lines[] = "if (\$entity::class === {$entityType}::class) {";
-            $lines[] = "    \$this->{$method}(\$entity);";
+            $lines[] = "    \$this->{$method}(\$entity{$this->policy->argument});";
             $lines[] = "    return;";
             $lines[] = "}";
         }
@@ -97,7 +103,7 @@ final readonly class WriteGraphInterfaceRenderer
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$name}(object \$entity): void
+    public function {$name}(object \$entity{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -117,10 +123,10 @@ PHP;
             $partial[] = "    {$test}";
             $partial[] = $write->partialUpdateMethod === null
                 ? "        throw new \\RuntimeException('Partial update requires an update statement for ' . \$entity::class);"
-                : "        return \$this->{$write->partialUpdateMethod}(\$entity, \$fields);";
+                : "        return \$this->{$write->partialUpdateMethod}(\$entity, \$fields{$this->policy->argument});";
             $partial[] = '    }';
             $full[] = $test;
-            $full[] = "    \$this->{$write->fullUpdateMethod}(\$entity);";
+            $full[] = "    \$this->{$write->fullUpdateMethod}(\$entity{$this->policy->argument});";
             $full[] = '    return null;';
             $full[] = '}';
         }
@@ -129,7 +135,7 @@ PHP;
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function updateGraph(object \$entity, ?array \$fields = null): ?array
+    public function updateGraph(object \$entity, ?array \$fields = null{$this->policy->parameter}): ?array
     {
 {$body}
     }
@@ -150,7 +156,7 @@ PHP;
             foreach ($steps as $method => $step) {
                 $prop = var_export($step->relation->getProperty(), true);
                 $lines[] = "if (\$owner::class === {$owner}::class && \$relation === {$prop}) {";
-                $lines[] = "    \$this->{$method}({$argument});";
+                $lines[] = "    \$this->{$method}({$argument}{$this->policy->argument});";
                 $lines[] = '    return;';
                 $lines[] = '}';
             }
@@ -158,7 +164,7 @@ PHP;
         $lines[] = "throw new \\RuntimeException('Unsupported orphan relation: ' . \$owner::class . '::' . \$relation);";
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$name}(object \$owner, string \$relation{$items}): void
+    public function {$name}(object \$owner, string \$relation{$items}{$this->policy->parameter}): void
     {
 {$body}
     }

@@ -7,7 +7,7 @@ interface Repository
 {
     public function upsertUserPg(int $id, string $email, string $name): int;
 
-    public function upsertUserMySql(int $id, string $email, string $name): int;
+    public function upsertUserMySql(int $id, string $email, string $name): bool;
 
     public function updateUsersBulk(array $users, int $tenantId): int;
 

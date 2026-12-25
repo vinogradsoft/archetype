@@ -26,13 +26,19 @@ final class SqlLexer
         $len = strlen($sql);
         $rules = SqlLexicalRules::forMode($dialect);
         $fragments = $mode === SqlScan::Fragments || $mode === SqlScan::Statement;
-        // Runtime helpers preserve unfinished fragments. Compiler checks need to detect a missing closer.
-        $incomplete = $mode === SqlScan::Dml || $fragments || $mode === SqlScan::Tokens ? $len : $len - 1;
+        // Partial templates can still acquire a closer. A complete query must have its own.
+        $raw = $mode === SqlScan::RawParameters;
+        $complete = $fragments || $mode === SqlScan::Tokens || $mode === SqlScan::Dml || $raw;
+        $incomplete = $complete ? $len : $len - 1;
         $depth = 0;
-        $driverParameters = $mode === SqlScan::MapperParameters || $mode === SqlScan::RawParameters;
+        $driverParameters = $mode === SqlScan::MapperParameters || $raw;
+        // Portable input must catch SQLite's additional markers as well as
+        // executable MySQL comments. Mapper templates are specialized later.
+        $parameterDialect = $raw && $dialect === 'portable' ? 'sqlite' : $dialect;
         $subscripts = 0;
         $portableDml = $mode === SqlScan::Dml && $dialect === 'portable';
         $brackets = $rules->brackets || $portableDml || $mode === SqlScan::Columns;
+        $continuedEscape = null;
         $skip = $mode->skipCharacters($brackets);
         for ($i = 0; $i < $len; $i++) {
             if ($skip !== null) {
@@ -42,7 +48,8 @@ final class SqlLexer
                 }
             } elseif ($sql[$i] === ' ') {
                 continue;
-            } elseif (str_contains(self::IDENTIFIER_START, $sql[$i]) || ord($sql[$i]) > 127) {
+            } elseif (str_contains(self::IDENTIFIER_START, $sql[$i]) || ord($sql[$i]) > 127
+                || ($sql[$i] === '$' && $dialect === 'mysql' && ($sql[$i + 1] ?? '') !== '{')) {
                 // Consume a whole word before checking punctuation. Only DML needs nested names.
                 $start = $i;
                 $i = self::wordEnd($sql, $i) - 1;
@@ -58,10 +65,11 @@ final class SqlLexer
             }
             $ch = $sql[$i];
 
-            // Clause validation can run before the dialect-specific replacement of
-            // #{user.id}. Neither the marker nor a member named "union" is SQL.
+            // Clause and target checks can precede dialect specialization. A bound
+            // value such as #{item.where} is one operand even in MySQL hash syntax.
             if (($ch === '#' || $ch === '$') && ($sql[$i + 1] ?? '') === '{'
-                && ($mode === SqlScan::Tokens || ($ch === '$' && $mode === SqlScan::TextParameters))
+                && ($mode === SqlScan::Tokens || ($ch === '#' && $mode === SqlScan::Dml)
+                    || ($ch === '$' && $mode === SqlScan::TextParameters))
                 && preg_match('/\G[#$]\{(' . self::PLACEHOLDER_NAME . ')\}/', $sql, $match, offset: $i) === 1) {
                 if ($mode === SqlScan::TextParameters) {
                     yield $i => $match[1];
@@ -80,27 +88,39 @@ final class SqlLexer
                 && (($sql[$i + 1] ?? '') !== '{' || !in_array($mode, [
                     SqlScan::Fragments, SqlScan::Spans, SqlScan::Comments, SqlScan::MapperParameters, SqlScan::TextParameters,
                 ], true)))) {
-                $size = strcspn($sql, "\r\n", $i);
+                $end = $i + strcspn($sql, "\r\n", $i);
                 if ($mode === SqlScan::Comments || $mode === SqlScan::Spans || $fragments) {
-                    yield $i => substr($sql, $i, $size);
+                    yield $i => substr($sql, $i, $end - $i);
+                } elseif ($mode === SqlScan::PostgresPrepare && ($sql[$end] ?? '') === "\r"
+                    && isset($sql[$end + 1]) && $sql[$end + 1] !== "\n") {
+                    // PDO_PGSQL looks for LF to resume scanning after a line comment.
+                    yield $end => "\r";
                 }
-                $i += $size - 1;
+                $i = $end - 1;
                 continue;
             }
 
             $start = $i;
             if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
-                $end = $rules->nestedComments ? self::blockEnd($sql, $i + 2) : strpos($sql, '*/', $i + 2);
+                // A single opener cannot nest. Look for a second one at most once per scan.
+                $nested ??= $rules->nestedComments && SqlLexicalRules::mayNest($sql);
+                $end = $nested ? self::blockEnd($sql, $i + 2) : strpos($sql, '*/', $i + 2);
                 $i = $end === false ? $incomplete : $end + 1;
+                if ($mode === SqlScan::PostgresPrepare && $nested && $end !== false) {
+                    $block = substr($sql, $start, $i - $start + 1);
+                    if (strpos($block, '/*', 2) !== false) {
+                        yield $start => $block;
+                    }
+                }
             } elseif ($ch === '[' && $brackets) {
                 $end = strpos($sql, ']', $i + 1);
                 $i = $end === false ? $incomplete : $end;
             } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
                 // Standard strings and quoted identifiers use doubling. PostgreSQL
                 // escape strings and MySQL (unless NO_BACKSLASH_ESCAPES) also use \.
-                $escape = $rules->backslashQuotes || $portableDml
+                $escape = $rules->backslashQuotes || $portableDml || $i === $continuedEscape
                     || ($rules->escapeStrings && $ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
-                        && ($i === 1 || !str_contains(self::IDENTIFIER_CHARS . '$', $sql[$i - 2])));
+                        && ($i === 1 || !self::continuesIdentifier($sql[$i - 2])));
                 $stops = $escape && $ch !== '`' ? $ch . '\\' : $ch;
                 $i++;
                 while ($i < $len) {
@@ -118,46 +138,65 @@ final class SqlLexer
                     }
                     $i += 2;
                 }
-            } elseif ($driverParameters && $dialect === 'sqlite' && self::sqlitePrefix($sql, $i)) {
+                if ($escape && $dialect === 'standard' && $i < $len) {
+                    if ($mode === SqlScan::PostgresPrepare && $start === $continuedEscape) {
+                        yield $start => substr($sql, $start, $i - $start + 1);
+                    }
+                    // Keep separate source spans so comment removal and byte offsets still work.
+                    $continuedEscape = SqlLexicalRules::continuedQuote($sql, $i + 1);
+                }
+            } elseif ($parameterDialect === 'sqlite' && ($driverParameters || $mode === SqlScan::Tokens || $mode === SqlScan::Dml)
+                && self::parameterPrefix($sql, $i, 'sqlite')) {
                 // SQLite can bind even a complete PostgreSQL dollar-quoted word as one name.
                 $name = self::sqliteName($ch, $sql, $i + 1);
                 if ($name !== null) {
-                    yield $i => $name;
+                    if ($driverParameters || $depth === 0) {
+                        yield $i => $driverParameters ? $name : '?';
+                    }
                     $i += strlen($name);
                 }
                 continue;
-            } elseif ($ch === '$' && ($delimiter = self::readDollarQuoteDelimiter($sql, $i)) !== null) {
+            } elseif ($ch === '$' && $driverParameters && ($parameterDialect === 'standard' || $parameterDialect === 'portable')
+                && ctype_digit($sql[$i + 1] ?? '')) {
+                // A digit cannot start a dollar tag. A native slot is neither a mapper path nor a PDO name.
+                if (self::parameterPrefix($sql, $i, $parameterDialect)) {
+                    $digits = strspn($sql, '0123456789', $i + 1);
+                    yield $i => substr($sql, $i + 1, $digits);
+                    $i += $digits;
+                }
+                continue;
+            } elseif ($ch === '$' && $rules->dollarQuotes && ($delimiter = SqlLexicalRules::dollarDelimiter($sql, $i)) !== null) {
+                if ($portableDml) {
+                    yield $i => self::AMBIGUOUS;
+                    return;
+                }
                 $size = strlen($delimiter);
                 $end = strpos($sql, $delimiter, $i + $size);
                 $i = $end === false ? $incomplete : $end + $size - 1;
             }
             if ($i !== $start) {
-                if (($fragments || $mode === SqlScan::Tokens) && $i >= $len) {
-                    yield $start => self::AMBIGUOUS;
+                if ($complete && $i >= $len) {
+                    yield $start => self::ambiguousSpan($raw, $dialect, $start);
                     return;
                 } elseif ($mode === SqlScan::Spans || $fragments) {
                     yield $start => substr($sql, $start, $i - $start + 1);
                 } elseif ($mode === SqlScan::Dml) {
-                    if ($i >= $len) {
-                        yield $start => self::AMBIGUOUS;
-                        return;
-                    }
                     if ($ch !== '/') {
                         // Preserve quoted identifiers. A literal occupies one operand.
                         yield $start => $ch === "'" || $ch === '$' ? '?' : substr($sql, $start, $i - $start + 1);
                     } else {
                         $comment = substr($sql, $start, $i - $start + 1);
-                        if ((($dialect === 'mysql' || $portableDml) && self::isExecutableComment($comment))
+                        if ((($dialect === 'mysql' || $portableDml) && SqlLexicalRules::isExecutableComment($comment))
                             || ($portableDml && strpos($comment, '/*', 2) !== false)) {
                             yield $start => self::AMBIGUOUS;
                             return;
                         }
                     }
-                } elseif ($mode === SqlScan::Tokens && $ch === '/') {
+                } elseif (($mode === SqlScan::Tokens || $raw) && $ch === '/') {
                     $marker = substr($sql, $start, $i - $start + 1);
-                    if (($dialect === 'mysql' || $dialect === 'portable') && self::isExecutableComment($marker)) {
-                        yield $start => self::AMBIGUOUS;
-                    } elseif ($depth === 0 && ($marker === self::PROJECTION || $marker === self::GROUP_BY)) {
+                    if (($dialect === 'mysql' || $dialect === 'portable') && SqlLexicalRules::isExecutableComment($marker)) {
+                        yield $start => self::ambiguousSpan($raw, $dialect, $start);
+                    } elseif ($mode === SqlScan::Tokens && $depth === 0 && ($marker === self::PROJECTION || $marker === self::GROUP_BY)) {
                         yield $start => $marker;
                     }
                 } elseif ($mode === SqlScan::Tokens && $depth === 0) {
@@ -169,16 +208,21 @@ final class SqlLexer
             }
 
             if ($driverParameters) {
+                $name = null;
                 if ($ch === '?') {
                     // PDO doubles a literal question mark, including PostgreSQL's JSON operators.
                     // SQLite instead recognizes ? and ?NNN as positional slots.
-                    if (($sql[$i + 1] ?? '') === '?' && ($dialect === 'standard' || $dialect === 'portable')) {
-                        ++$i;
-                        continue;
+                    if (($sql[$i + 1] ?? '') === '?') {
+                        if ($parameterDialect === 'standard' || $parameterDialect === 'portable') {
+                            ++$i;
+                            continue;
+                        }
+                        if ($raw) {
+                            throw new \RuntimeException('Adjacent parameters require a separator. Use the PostgreSQL dialect for ??');
+                        }
                     }
                     $digits = strspn($sql, '0123456789', $i + 1);
-                    yield $i => substr($sql, $i + 1, $digits);
-                    $i += $digits;
+                    $name = substr($sql, $i + 1, $digits);
                 } elseif ($ch === '[') {
                     ++$subscripts;
                 } elseif ($ch === ']' && $subscripts > 0) {
@@ -189,11 +233,17 @@ final class SqlLexer
                     if ($subscripts > 0 && $i > 0 && ctype_alnum($sql[$i - 1])) {
                         continue;
                     }
-                    $name = self::driverName($sql, $i + 1, $dialect);
-                    if ($name !== null) {
-                        yield $i => $name;
-                        $i += strlen($name);
+                    $name = ($sql[$i + 1] ?? '') === ':' && ($parameterDialect === 'sqlite' || $parameterDialect === 'portable')
+                        ? self::sqliteColonName($sql, $i)
+                        : self::driverName($sql, $i + 1, $parameterDialect);
+                }
+                if ($name !== null) {
+                    $end = $i + strlen($name);
+                    if ($raw && $parameterDialect === 'sqlite' && self::sqliteParameterSuffix($sql, $end + 1)) {
+                        throw new \RuntimeException('Separate the parameter from its SQLite suffix or specify the SQL dialect');
                     }
+                    yield $i => $name;
+                    $i = $end;
                 }
                 continue;
             }
@@ -259,11 +309,6 @@ final class SqlLexer
         }
     }
 
-    public static function isExecutableComment(string $span): bool
-    {
-        return str_starts_with($span, '/*!') || str_starts_with($span, '/*M!');
-    }
-
     /** Byte position of the outer closing star. Delimiters cannot overlap. */
     private static function blockEnd(string $sql, int $at): int|false
     {
@@ -284,6 +329,27 @@ final class SqlLexer
                 $at += 2;
             } else {
                 ++$at;
+            }
+        }
+        return false;
+    }
+
+    /** A supplied query must resolve every marker. Other scans let the caller decide how to handle ambiguity. */
+    private static function ambiguousSpan(bool $raw, string $dialect, int $offset): string
+    {
+        if ($raw) {
+            throw new AmbiguousSqlException('locate parameters in', $dialect, $offset);
+        }
+        return self::AMBIGUOUS;
+    }
+
+    public static function hasExecutableComment(string $sql): bool
+    {
+        if (SqlLexicalRules::mayHaveExecutableComment($sql)) {
+            foreach (self::scan($sql, SqlScan::Spans, 'mysql') as $span) {
+                if (SqlLexicalRules::isExecutableComment($span)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -314,6 +380,16 @@ final class SqlLexer
         return !self::continuesParameter($sql, $end);
     }
 
+    /**
+     * A nested group can supply the digits before its left neighbour is known.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function dollarNumberAt(string $sql, int $at, string $dialect): ?string
+    {
+        return $dialect !== 'mysql' && ($sql[$at] ?? '') === '$' && ctype_digit($sql[$at + 1] ?? '')
+            ? substr($sql, $at, 1 + strspn($sql, '0123456789', $at + 1)) : null;
+    }
+
     /** SQLite accepts :name::part and :name(arg). A second colon may come from the next fragment. */
     public static function sqliteParameterSuffix(string $sql, int $offset): bool
     {
@@ -324,12 +400,31 @@ final class SqlLexer
     /**
      * Given two non-overlapping SQL fragments, would their concatenation change
      * a parameter token or introduce a new one? The caller owns protected spans.
+     * SqlFragments checks dollar numbers and SQLite colon runs on the outer join after applying all wrappers.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
-    public static function parameterAtJoin(string $left, string $right, string $dialect = 'portable'): ?string
-    {
+    public static function parameterAtJoin(
+        string $left,
+        string $right,
+        string $dialect = 'portable',
+        bool $checkCombined = true,
+    ): ?string {
         if ($left === '' || $right === '') {
             return null;
+        }
+        if ($checkCombined && ($dialect === 'standard' || $dialect === 'portable') && ctype_digit($right[0])
+            && ($left[-1] === '$' || ctype_digit($left[-1]))) {
+            // The join can be before the first digit or inside a slot number.
+            $at = strrpos($left, '$');
+            if ($at !== false && self::parameterPrefix($left, $at, $dialect)
+                && $at + 1 + strspn($left, '0123456789', $at + 1) === strlen($left)
+                && !self::endsInDashComment($left, $dialect)) {
+                return substr($left, $at + 1) . substr($right, 0, strspn($right, '0123456789'));
+            }
+        }
+        // A client without a declared dialect can execute the assembled SQL on SQLite.
+        if ($dialect === 'portable') {
+            $dialect = 'sqlite';
         }
         if ($left[-1] === ':') {
             if ($right[0] === ':') {
@@ -339,11 +434,24 @@ final class SqlLexer
                         return $parameter;
                     }
                 }
-                return self::driverName($right, 1, $dialect);
+                if (($right[1] ?? '') !== ':') {
+                    // A compiled :name on the right must retain its own leading colon.
+                    return self::driverName($right, 1, $dialect);
+                }
+            } elseif (!str_ends_with($left, '::')) {
+                return self::driverName($right, 0, $dialect);
             }
-            return str_ends_with($left, '::') ? null : self::driverName($right, 0, $dialect);
+            if (!$checkCombined || $dialect !== 'sqlite' || self::endsInDashComment($left, $dialect)) {
+                return null;
+            }
+            // A trim can also remove the left side and expose a marker in the remainder.
+            return self::sqliteColonName($right, 0, self::trailingColons($left))
+                ?? self::sqliteColonName($right, 0);
         }
-        if ($dialect === 'sqlite' && self::sqlitePrefix($left, strlen($left) - 1)) {
+        if ($dialect === 'sqlite' && self::parameterPrefix($left, strlen($left) - 1, $dialect)) {
+            if (!$checkCombined && $left[-1] === '$' && ctype_digit($right[0])) {
+                return null;
+            }
             return self::sqliteName($left[-1], $right, 0);
         }
         if (!self::continuesParameter($right, 0) && !($dialect === 'sqlite' && self::sqliteParameterSuffix($right, 0))) {
@@ -353,6 +461,22 @@ final class SqlLexer
             return self::trailingParameter(substr($left, 0, -1));
         }
         return self::trailingParameter($left);
+    }
+
+    /**
+     * Unlike a closed quote or block, a final line comment can end in a bare $ or digit.
+     * @param 'portable'|'standard'|'sqlite' $dialect
+     */
+    private static function endsInDashComment(string $sql, string $dialect): bool
+    {
+        if (str_contains($sql, '--')) {
+            foreach (self::scan($sql, SqlScan::Comments, $dialect) as $at => $comment) {
+                if ($comment[0] === '-' && $at + strlen($comment) === strlen($sql)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The last token of a complete code fragment, without the leading colon. */
@@ -386,11 +510,36 @@ final class SqlLexer
         return substr($sql, $start, self::pathEnd($sql, $end) - $start);
     }
 
-    /** SQLite-specific prefixes. An embedded dollar belongs to the preceding identifier. */
-    public static function sqlitePrefix(string $sql, int $offset): bool
+    /**
+     * A dollar inside an identifier is neither a PostgreSQL slot nor a SQLite prefix.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function parameterPrefix(string $sql, int $offset, string $dialect): bool
     {
-        return $sql[$offset] === '@' || $sql[$offset] === '#' || ($sql[$offset] === '$'
-            && ($offset === 0 || !self::continuesIdentifier($sql[$offset - 1])));
+        return match ($sql[$offset]) {
+            '@', '#' => $dialect === 'sqlite',
+            '$' => $dialect !== 'mysql' && ($offset === 0 || !self::continuesIdentifier($sql[$offset - 1])),
+            default => false,
+        };
+    }
+
+    public static function trailingColons(string $sql): int
+    {
+        return strlen($sql) - strlen(rtrim($sql, ':'));
+    }
+
+    // SQLite allows pairs of colons before the first name byte, after the initial sigil.
+    // Keep the pairs in the name. :n and :::n are different slots.
+    private static function sqliteColonName(string $sql, int $start, int $preceding = 0): ?string
+    {
+        $count = strspn($sql, ':', $start);
+        $at = $start + $count;
+        $count += $preceding;
+        if ($count < 3 || $count % 2 === 0 || !isset($sql[$at]) || !self::continuesIdentifier($sql[$at])
+            || ($sql[$at] === '$' && ($sql[$at + 1] ?? '') === '{')) {
+            return null;
+        }
+        return str_repeat(':', $count - 1) . self::sqliteName(':', $sql, $at);
     }
 
     /** A namespace or substitution can complete a SQLite name in another fragment. */
@@ -432,7 +581,7 @@ final class SqlLexer
         return self::continuesIdentifier($sql[$offset]) || self::pathEnd($sql, $offset) !== $offset;
     }
 
-    private static function continuesIdentifier(string $byte): bool
+    public static function continuesIdentifier(string $byte): bool
     {
         return str_contains(self::IDENTIFIER_CHARS . '$', $byte) || ord($byte) > 127;
     }
@@ -457,25 +606,5 @@ final class SqlLexer
             $token = strtoupper(substr($token, 1, -1));
         }
         return preg_match('/^[A-Z_][A-Z0-9_]*$/D', $token) === 1 ? $token : null;
-    }
-
-    private static function readDollarQuoteDelimiter(string $sql, int $offset): ?string
-    {
-        // A dollar tag attached to a PostgreSQL identifier is part of its name.
-        if ($offset > 0 && self::continuesIdentifier($sql[$offset - 1])) {
-            return null;
-        }
-
-        $end = strpos($sql, '$', $offset + 1);
-        if ($end === false) {
-            return null;
-        }
-
-        $tag = substr($sql, $offset + 1, $end - ($offset + 1));
-        if ($tag === '' || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $tag) === 1) {
-            return substr($sql, $offset, ($end - $offset) + 1);
-        }
-
-        return null;
     }
 }

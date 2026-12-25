@@ -11,14 +11,21 @@ final class CachePayload
      * properties do not necessarily represent the value passed to the driver.
      *
      * @param array<array-key, mixed> $values
+     * @param string|null $floatBytes Collect exact doubles in traversal order for query keys.
      */
-    public static function isCacheable(array $values, int $depth = 2): bool
+    public static function isCacheable(array $values, int $depth = 2, ?string &$floatBytes = null): bool
     {
         foreach ($values as $value) {
-            if ($value === null || is_scalar($value)) {
+            if (is_scalar($value)) {
+                if ($floatBytes !== null && is_float($value)) {
+                    $floatBytes .= pack('E', $value);
+                }
                 continue;
             }
-            if (!is_array($value) || $depth === 0 || !self::isCacheable($value, $depth - 1)) {
+            if ($value === null) {
+                continue;
+            }
+            if (!is_array($value) || $depth === 0 || !self::isCacheable($value, $depth - 1, $floatBytes)) {
                 return false;
             }
         }

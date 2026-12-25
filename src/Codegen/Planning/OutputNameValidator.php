@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Php\ClassPaths;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\MapperSymbols;
@@ -36,7 +37,11 @@ final class OutputNameValidator
         ] as $kind => $definitions) {
             foreach ($definitions as $definition) {
                 $class = GeneratedNames::queryClass($mapper->getNamespace(), $definition->getId());
-                $paths->claim(GeneratedNames::psr0Path($class), $kind);
+                try {
+                    $paths->claim(GeneratedNames::psr0Path($class), $kind);
+                } catch (MappingException $error) {
+                    throw $error->inDefinition($kind, $definition->getId());
+                }
             }
         }
         foreach ($lazy as $proxy) {

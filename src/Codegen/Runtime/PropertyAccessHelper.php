@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Runtime;
 
+use Archetype\Mapper\DefaultPropertyMap;
 use Archetype\Mapper\MappedProperty;
 
 /**
@@ -17,16 +18,10 @@ final class PropertyAccessHelper
 
     /**
      * @param literal-string $prop
-     * @param array<string, array{type:string, access:string, properties:array<string, array{access:?string, method:?string, converter:?string, cast:?string}>}> $maps
-     * @param array<string, string> $typeIndex
+     * @param array<string, array{access:string, properties:array<string, array{access:?string, method:?string, converter:?string, cast:?string}>}> $maps Default maps keyed by lowercase class or interface name.
      */
-    public static function readProperty(
-        mixed $value,
-        string $prop,
-        ?string $mapId,
-        array $maps,
-        array $typeIndex
-    ): mixed {
+    public static function readProperty(mixed $value, string $prop, array $maps = []): mixed
+    {
         if (is_array($value)) {
             if (!array_key_exists($prop, $value)) {
                 throw new \RuntimeException("Key '{$prop}' not found on array");
@@ -37,45 +32,27 @@ final class PropertyAccessHelper
             throw new \RuntimeException("Cannot read property '{$prop}' from non-object");
         }
 
-        if ($mapId === null) {
-            $mapId = $typeIndex[$value::class] ?? null;
-        }
-        if ($mapId === null) {
-            return self::readPropertyWithAccess($value, $prop, 'auto', null);
-        }
-        $map = $maps[$mapId] ?? null;
+        $map = DefaultPropertyMap::forType($value::class, $maps);
         if ($map === null) {
-            throw new \RuntimeException("Unknown propertyMap: {$mapId}");
+            return self::readObject($value, $prop, 'auto');
         }
-        $access = $map['access'];
-        $method = null;
-        $converter = null;
-        $cast = null;
-        if (isset($map['properties'][$prop])) {
-            $meta = $map['properties'][$prop];
-            $access = $meta['access'] ?? $access;
-            $method = $meta['method'] ?? null;
-            $converter = $meta['converter'] ?? null;
-            $cast = $meta['cast'] ?? null;
-        }
-        $value = self::readPropertyWithAccess($value, $prop, $access, $method);
-        if ($converter !== null) {
-            $value = self::convertValue($converter, $value);
-        }
-        if ($cast !== null) {
-            $value = ResultMapHelper::castValue($value, $cast);
-        }
-        return $value;
+        $field = $map['properties'][$prop] ?? null;
+        $value = self::readObject($value, $prop, $field['access'] ?? $map['access'], $field['method'] ?? null);
+        return match (true) {
+            isset($field['converter']) => self::convertValue($field['converter'], $value),
+            isset($field['cast']) => ResultMapHelper::castValue($value, $field['cast']),
+            default => $value,
+        };
     }
 
     /** @param literal-string $prop */
     public static function readDeclared(object $obj, string $prop): mixed
     {
-        return self::readPropertyWithAccess($obj, $prop, 'reflection', null);
+        return self::readObject($obj, $prop, 'reflection');
     }
 
     /** @param literal-string $prop */
-    private static function readPropertyWithAccess(object $obj, string $prop, string $access, ?string $method): mixed
+    public static function readObject(object $obj, string $prop, string $access, ?string $method = null): mixed
     {
         $plan = self::resolveAccessPlan($obj, $prop, $access, $method);
         if ($plan instanceof \ReflectionMethod) {

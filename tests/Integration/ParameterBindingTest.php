@@ -226,6 +226,14 @@ XML;
         self::assertSame(['user__id' => 2, 'other__id' => 5], $this->queries[4][1]);
     }
 
+    public function testBindingPlanDistinguishesCallbacksFromDirectAccess(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        self::assertTrue($mapping->select('byGetter')->bindings->canInvokeApplication());
+        self::assertFalse($mapping->select('byOverload')->bindings->canInvokeApplication());
+        self::assertFalse($mapping->select('byPair')->bindings->canInvokeApplication());
+    }
+
     public function testAutomaticGetterMustAcceptZeroArguments(): void
     {
         $this->mapper()->byOverload(new UserWithOverload(2));

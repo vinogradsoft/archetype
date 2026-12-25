@@ -28,33 +28,45 @@ final class L2CacheSyncRenderer
         array $immediate,
         array $action,
         array $captureVars,
-        ?string $writeClient,
-        string $transaction,
+        string $hooks,
     ): array {
-        if ($writeClient === null || $writeClient === '') {
-            return array_merge($immediate, $action);
+        $lines = [...$immediate, "if ({$hooks} !== null) {"];
+        foreach ($this->afterCommit($action, $captureVars, $hooks) as $line) {
+            $lines[] = '    ' . $line;
         }
-
-        $clientExpr = var_export($writeClient, true);
-        $closureSignature = 'function ()';
-        if ($captureVars !== []) {
-            $closureSignature .= ' use (' . implode(', ', $captureVars) . ')';
-        }
-        $closureSignature .= ': void {';
-
-        $lines = ["{$transaction} = \$this->dataAccess->transactionExecutor({$clientExpr});", ...$immediate];
-        $lines[] = "if ({$transaction} instanceof \\Archetype\\Database\\TransactionHookExecutor && {$transaction}->getLevel() > 0) {";
-        $lines[] = "    {$transaction}->addAfterCommitCallback({$closureSignature}";
-        foreach ($action as $line) {
-            $lines[] = '        ' . $line;
-        }
-        $lines[] = '    }, synchronize: true);';
         $lines[] = '} else {';
         foreach ($action as $line) {
             $lines[] = '    ' . $line;
         }
         $lines[] = '}';
+        return $lines;
+    }
 
+    /**
+     * @param string[] $action
+     * @param string[] $captureVars
+     * @return string[]
+     */
+    public function afterCommit(array $action, array $captureVars, string $hooks, ?string $changed = null): array
+    {
+        $lines = [];
+        if ($changed !== null) {
+            // Before a bulk call the final key sets are not known yet.
+            $captureVars = array_map(static fn(string $var): string => '&' . $var, [$changed, ...$captureVars]);
+            $lines[] = "{$changed} = true;";
+        }
+        $captures = $captureVars === [] ? '' : ' use (' . implode(', ', $captureVars) . ')';
+        $operator = $changed === null ? '->' : '?->';
+        $lines[] = "{$hooks}{$operator}addAfterCommitCallback(function (){$captures}: void {";
+        if ($changed !== null) {
+            $lines[] = "    if (!{$changed}) {";
+            $lines[] = '        return;';
+            $lines[] = '    }';
+        }
+        foreach ($action as $line) {
+            $lines[] = '    ' . $line;
+        }
+        $lines[] = '}, synchronize: true);';
         return $lines;
     }
 
@@ -153,14 +165,9 @@ final class L2CacheSyncRenderer
         // Resolve the same normalized keys for the local snapshot and the deferred callback.
         $literal = var_export($relationId, true);
         $primary = $current[1] ?? $old ?? throw new \LogicException("Missing eviction key for {$relationId}.");
-        $key = $scope->fresh('__colCacheKey' . $counter);
-        $setup[] = "{$key} = " . $this->keyExpression($literal, $paramOrder, $primary) . ';';
+        [$key, $compute, $action] = $this->currentKeyEviction($scope, $literal, $paramOrder, $primary, $counter);
+        $setup[] = $compute;
         $captures = [$key];
-        $action = [
-            "if ({$key} !== null) {",
-            "    \$this->l2CollectionCacheEvict({$literal}, {$key});",
-            '}',
-        ];
 
         if ($current !== null && $old !== null) {
             $oldKey = $scope->fresh('__colCacheOldKey' . $counter);
@@ -180,6 +187,22 @@ final class L2CacheSyncRenderer
             $action[] = '}';
         }
         return [$setup, $action, $captures];
+    }
+
+    /**
+     * @param string[] $order
+     * @param array<string, string> $args
+     * @return array{string, string, list<string>} Captured key, assignment and action.
+     */
+    public function currentKeyEviction(MethodScope $scope, string $literal, array $order, array $args, int $counter): array
+    {
+        $key = $scope->fresh('__colCacheKey' . $counter);
+        $compute = "{$key} = " . $this->keyExpression($literal, $order, $args) . ';';
+        return [$key, $compute, [
+            "if ({$key} !== null) {",
+            "    \$this->l2CollectionCacheEvict({$literal}, {$key});",
+            '}',
+        ]];
     }
 
     /**

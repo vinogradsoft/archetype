@@ -19,7 +19,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-mapper' => [
                 'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserMapper.php',
-                '8fc9e960d0e08047d81b5ded21f9bb75c7b812f26489c31f318f5d33ef503943',
+                '32ae35361f622a8fbb50aa08dcc40728bb7246067cd86335f40b68dbdde4d47e',
             ],
             'v1-user-data-access' => [
                 'tests/fixtures/xml/domain/user.xml',
@@ -29,22 +29,22 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-post-mapper' => [
                 'tests/fixtures/xml/domain/post.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                'd2cf8f9271ea53d813a4e4d9e1690ead866a32aff7a83be179ef3f0371aff6a7',
+                'dcfd83f0402b3ca1153c648601a92e362bef5a0b176fc956fa1b51880674e39a',
             ],
             'v1-comment-mapper' => [
                 'tests/fixtures/xml/domain/comment.xml',
                 'Archetype/V1/Comment/CommentMapper.php',
-                '9c62df46724038b4a63523447a3d06911bcd509cdc551ff3690614e40d44ca12',
+                '2a2b4fef0c1b1bc1fc05e1cfa0feb8757b9887683dc17bf23db2d962ae4419af',
             ],
             'criteria-mapper' => [
                 'tests/fixtures/xml/codegen/codegen-criteria.xml',
                 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaMapper.php',
-                '578145aac641af26b04976e054487df7d8a476a9d0f5831301cf7db5fdd310ca',
+                'c751d96e1ecc0fedcbd19c276f242e932c575d0562cf814e64d440fcecf66e38',
             ],
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
                 'Archetype/Codegen/Policy/ExampleSoftDelete/ExampleSoftDeleteDataAccess.php',
-                '6fa98cda3f01a252c9f4c4075ffa1ca60678f373c416c6537c74ab8bf8360ae1',
+                '5d5dafb5569d270e16ba89cc4b7440207c8bd72040bb2257e8fe4a490b08e073',
             ],
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',

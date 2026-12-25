@@ -381,6 +381,10 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
 
     public function testCascadeThroughAnIntermediateMapWithoutOwnUpdate(): void
     {
+        $targets = $this->mapper::OWNED_UPDATES[Exhibition::class];
+        self::assertContains(Asset::class, $targets);
+        self::assertContains(Illustration::class, $targets);
+        self::assertNotContains(Preview::class, $targets);
         $asset = $this->mapper->find(2);
         $asset->title = 'nested';
         $this->mapper->updateGraph(new Exhibition(20, new Gallery(10, [$asset])));

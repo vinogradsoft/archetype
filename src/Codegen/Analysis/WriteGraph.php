@@ -7,14 +7,22 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Mapper\MappedProperty;
 
 /** @internal Graph operations enabled by the selected statements and their linked method signatures. */
 final readonly class WriteGraph
 {
     public bool $enabled;
+    public bool $contextual;
+    public bool $policies;
     public bool $invalidatesLookups;
     /** @var array<string, string> Statement ID to private method used by graph writes. */
     public array $dmlHelpers;
+    /** @var array<string, list<ResultMapIr>> Keyed maps whose insert can resolve a conflict. */
+    public array $upsertTargets;
+    /** @var array<string, array<string, ResultMapIr>> Keyed children by batch statement and result map ID. */
+    public array $batchTargets;
     /** @var array<string, true> Result maps whose updates include relation writes. */
     public array $relationUpdates;
     /** @var array<string, true> Result maps that can run relation writes for a partial update. */
@@ -37,17 +45,25 @@ final readonly class WriteGraph
     {
         $writes = false;
         $this->invalidatesLookups = $lookupWriteTargets !== [];
-        $this->dmlHelpers = $this->invalidatesLookups ? self::dmlHelpers($mapper) : [];
+        [$this->dmlHelpers, $this->policies] = $this->invalidatesLookups
+            || $mapper->getTenantParam() !== null || $mapper->getAuditActorParam() !== null
+            ? self::graphCalls($mapper, $this->invalidatesLookups) : [[], false];
         [$this->targets, $updates] = self::analyseRelations($mapper, $discriminators);
-        $partial = $items = $owners = $owned = [];
+        $partial = $items = $owners = $owned = $upserts = $batches = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
+            $inserts = $map->getInsertIds();
             $statements = $map->getUpdateIds();
-            if ($map->getInsertIds() !== [] || $statements !== [] || $map->getDeleteIds() !== []) {
+            if ($inserts !== [] || $statements !== [] || $map->getDeleteIds() !== []) {
                 $writes = true;
+            }
+            foreach ($inserts as $insert) {
+                if ($mapper->getStatement($insert)?->insert?->upsert !== null && $map->getIdColumns() !== []) {
+                    $upserts[$insert][] = $map;
+                }
             }
             if (isset($updates[$id]) && $statements !== [] && array_all(
                 $statements,
-                static fn(string $name): bool => in_array('fields', $mapper->getStatement($name)?->getParamOrder() ?? [], true)
+                static fn(string $name): bool => $mapper->getStatement($name)?->hasFieldMask() ?? false
             )) {
                 $partial[$id] = true;
             }
@@ -62,6 +78,14 @@ final readonly class WriteGraph
                     continue;
                 }
                 $targets = $this->targets($map, $relation);
+                foreach ([
+                    $relation->getInsertBatchId(), $relation->getUpdateBatchId(),
+                    $relation->getDeleteBatchId(), $relation->getDetachBatchId(),
+                ] as $batch) {
+                    if ($batch !== null && isset($targets[0]) && $targets[0]->getIdProperties() !== []) {
+                        $batches[$batch][$targets[0]->getId()] = $targets[0];
+                    }
+                }
                 $before = $relation->getInsertOrder() === RelationMapIr::INSERT_ORDER_BEFORE;
                 if ($relation->getInsertBatchId() !== null || array_any($targets, static fn(ResultMapIr $t): bool => $t->getInsertIds() !== [])) {
                     $steps[$before ? 'insert_before' : 'insert_after'][] = $relation;
@@ -90,11 +114,48 @@ final readonly class WriteGraph
             $owned[$id] = $steps;
         }
         $this->enabled = $writes || $updates !== [] || $items !== [] || $owners !== [];
+        $this->contextual = $this->policies || ($this->enabled && self::mayReadCursor($mapper, $updates));
+        $this->upsertTargets = $upserts;
+        $this->batchTargets = $batches;
         $this->relationUpdates = $updates;
         $this->partialRelationUpdates = $partial;
         $this->orphanItems = $items;
         $this->orphanOwners = $owners;
         $this->owned = $owned;
+    }
+
+    /**
+     * Only a queued write that could consume a cursor needs replay without policies.
+     * @param array<string, true> $updates
+     */
+    private static function mayReadCursor(MapperIr $mapper, array $updates): bool
+    {
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            if (!isset($updates[$id]) && $map->getInsertIds() === [] && $map->getDeleteIds() === []) {
+                continue;
+            }
+            $class = null;
+            foreach ($map->getCollections() as $relation) {
+                if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_REFERENCE) {
+                    continue;
+                }
+                if (!class_exists($map->getType())) {
+                    return true;
+                }
+                $class ??= new \ReflectionClass($map->getType());
+                $property = $relation->getProperty();
+                if ($mapper->getReadAccess($map) === 'getter') {
+                    $getter = GeneratedNames::getter($property);
+                    $type = $class->hasMethod($getter) ? $class->getMethod($getter)->getReturnType() : null;
+                } else {
+                    $type = MappedProperty::find($class, $property)?->getType();
+                }
+                if (!$type instanceof \ReflectionNamedType || $type->getName() !== 'array') {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Optimistic writes require the raw row count from DataAccess. */
@@ -115,44 +176,61 @@ final readonly class WriteGraph
         return $this->targets[$owner->getId()][$relation->getProperty()] ?? [];
     }
 
-    /** @return array<string, string> Direct statements clear all lookup targets. Graph writes handle their own IDs. */
-    private static function dmlHelpers(MapperIr $mapper): array
+    /** @return array{array<string, string>, bool} Private DML helpers and the need to capture write context. */
+    private static function graphCalls(MapperIr $mapper, bool $invalidate): array
     {
         $methods = [];
+        $contextual = false;
         foreach ($mapper->getResultMaps() as $map) {
             $ids = [];
             foreach ([...$map->getInsertIds(), ...$map->getUpdateIds(), ...$map->getDeleteIds()] as $id) {
                 $statement = $mapper->getStatement($id);
-                if ($statement !== null && self::usesMapper($map, $statement)) {
+                $contextual = $contextual || $statement?->hasWriteContext();
+                if ($invalidate && $statement !== null && self::usesMapper($map, $statement)) {
                     $ids[] = $id;
                 }
             }
-            $deletes = $map->getDeleteIds() !== [];
-            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
-                if ($map->getInsertIds() !== []) {
-                    $ids[] = $relation->getInsertBatchId();
-                }
-                $ids[] = $relation->getUpdateBatchId();
-                $ids[] = $relation->getLinkId();
-                $ids[] = $relation->getUnlinkByOwnerId();
-                $ids[] = $relation->getOrphanRemovalByOwnerId();
-                if ($deletes || $relation->isOrphanRemoval()) {
-                    $ids[] = $relation->getDeleteBatchId();
-                }
-                if ($deletes) {
-                    $ids[] = $relation->getDetachBatchId() ?? $relation->getDetachId();
-                    if ($relation->getUnlinkByOwnerId() === null) {
-                        $ids[] = $relation->getUnlinkId();
-                    }
-                }
+            foreach (self::relationStatements($map) as [$id]) {
+                $ids[] = $id;
             }
             foreach ($ids as $id) {
-                if ($id !== null) {
+                // UPSERT has the same invalidation plan for a graph and for a direct call.
+                $statement = $mapper->getStatement($id);
+                $contextual = $contextual || $statement?->hasWriteContext();
+                if ($invalidate && $statement?->insert?->upsert === null) {
                     $methods[$id] = 'execute' . ucfirst($id) . 'Dml';
                 }
             }
         }
-        return $methods;
+        return [$methods, $contextual];
+    }
+
+    /**
+     * Direct relation calls only. A per-child call can bind a second map, unlike a batch or owner-only call.
+     * @return \Generator<int, array{string, ?RelationMapIr}>
+     */
+    public static function relationStatements(ResultMapIr $map): \Generator
+    {
+        $inserts = $map->getInsertIds() !== [];
+        $deletes = $map->getDeleteIds() !== [];
+        foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+            $detachBatch = $relation->getDetachBatchId();
+            $byOwner = $relation->getUnlinkByOwnerId();
+            foreach ([
+                [$inserts ? $relation->getInsertBatchId() : null, null],
+                [$relation->getUpdateBatchId(), null],
+                [$relation->getLinkId(), $relation],
+                [$byOwner, null],
+                [$relation->getOrphanRemovalByOwnerId(), null],
+                [$deletes || $relation->isOrphanRemoval() ? $relation->getDeleteBatchId() : null, null],
+                [$deletes ? ($detachBatch ?? $relation->getDetachId()) : null, $detachBatch === null ? $relation : null],
+                [$deletes && $byOwner === null ? $relation->getUnlinkId() : null, $relation],
+            ] as [$id, $child]) {
+                if ($id !== null) {
+                    yield [$id, $child];
+                }
+            }
+        }
     }
 
     /**

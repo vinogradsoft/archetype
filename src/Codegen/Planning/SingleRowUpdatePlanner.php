@@ -15,8 +15,6 @@ final readonly class SingleRowUpdatePlanner
 {
     /** @var array<string, int> Number of maps referring to each update. */
     private array $owners;
-    /** @var array<string, list<string>> Tracked SELECTs by result map, independent of lookup. */
-    private array $reads;
 
     /**
      * @param array<string, ParameterBindingPlan> $bindings
@@ -27,25 +25,22 @@ final readonly class SingleRowUpdatePlanner
         private array $bindings,
         private array $queries,
     ) {
-        $owners = $reads = [];
+        $owners = [];
         foreach ($linked->mapper->getResultMaps() as $map) {
             foreach ($map->getUpdateIds() as $id) {
                 $owners[$id] = ($owners[$id] ?? 0) + 1;
             }
         }
-        foreach ($linked->features->trackedSelects as $id => $_) {
-            $reads[$linked->statements[$id]->statement->resultMapId][] = $id;
-        }
         $this->owners = $owners;
-        $this->reads = $reads;
     }
 
     public function plan(ResultMapIr $map, UpdateFieldPlan $fields, GraphWriteStep $step): ?SingleRowUpdatePlan
     {
         $id = $step->statementId;
-        $reads = $this->reads[$map->getId()] ?? [];
-        if ($this->owners[$id] !== 1 || $reads === [] || $step->viaMapper || $step->checkRowCount
-            || $map->hasDiscriminator() || isset($this->linked->graph->dmlHelpers[$id])) {
+        $reads = $this->linked->features->trackedSelectsByMap[$map->getId()] ?? [];
+        // The bound snapshot uses the input mask directly. It cannot remap guards to other properties.
+        if ($fields->writtenByField !== [] || $this->owners[$id] !== 1 || $reads === []
+            || $step->viaMapper || $step->checkRowCount || $map->hasDiscriminator() || isset($this->linked->graph->dmlHelpers[$id])) {
             return null;
         }
         $statement = $this->linked->statements[$id]->statement;
@@ -85,7 +80,7 @@ final readonly class SingleRowUpdatePlanner
         }
         // Check every independent SET part once, without enumerating the possible masks.
         $folded = $variant->fields?->update;
-        if ($folded === null || $variant->deferred !== null || $variant->filters !== [] || $variant->bindings !== []) {
+        if ($folded === null || $variant->deferred !== null || $variant->bindings !== []) {
             return null;
         }
         $parts = $folded['parts'];
@@ -127,13 +122,13 @@ final readonly class SingleRowUpdatePlanner
             $read = $input?->read;
             if ($read === null || $input->root !== $entity || $input->embedded !== null
                 || !in_array($read->kind, [PropertyReadKind::Property, PropertyReadKind::Reflection], true)
-                || $read->field?->getConverter() !== null || $read->field?->getCast() !== null) {
+                || $read->field?->hasConversion()) {
                 return null;
             }
             $property = $read->property;
             $field = $map->findField($property);
             if ($field === null || strtoupper($field->getColumn()) !== $column || $field->getConverter() !== null
-                || PropertyAccessPlanner::readAccess($mapper, $map, $field) === 'getter'
+                || $mapper->getReadAccess($map, $field) === 'getter'
                 || MappedProperty::find($class, $property)?->hasHooks() !== false) {
                 return null;
             }

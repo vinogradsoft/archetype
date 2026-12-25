@@ -16,21 +16,20 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     private readonly HttpAccess $access;
     private ?TransactionExecutor $tx = null;
     private ?QueryLogCallback $logger;
-    /** @var null|callable(string):void */
-    private $endpointValidator = null;
 
     public function __construct(
         HttpTransportInterface $http,
         HttpAccess $access,
         ?TransactionExecutor $tx = null,
         ?callable $logger = null,
-        ?callable $endpointValidator = null
+        private readonly ?HttpSecurityValidator $endpointValidator = null,
+        private readonly int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     )
     {
+        HttpTransportResponse::requireLimit($maxResponseBytes);
         $this->http = $http;
         $this->access = $access;
         $this->tx = $tx;
-        $this->endpointValidator = $endpointValidator;
         $this->setLogger($logger);
     }
 
@@ -169,52 +168,54 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
         $uri = $this->access->getBaseUri() . $path;
 
         $headers = $this->access->getDefaultHeaders() + [
-                'Content-Type' => 'application/json',
-                'Accept' => 'application/json',
-            ];
-
+            'Content-Type' => 'application/json',
+            'Accept' => 'application/json',
+        ];
         $tokenProvider = $this->access->getTokenProvider();
-        if ($tokenProvider !== null) {
-            $headers['Authorization'] = 'Bearer ' . $tokenProvider->getToken();
-        }
-
-        $headers = HttpHeaders::normalize($headers);
         $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $attempts = 0;
-        $max = 3;
+        $refresh = false;
         $lastError = null;
-        while ($attempts < $max) {
-            try {
-                $this->assertEndpointAllowed($uri);
-                $resp = $this->http->postJson($uri, $headers, $body, 10.0);
+        while ($attempts < 3) {
+            // Refuse the data request before fetching credentials. Keep these IPs for this POST only.
+            $ips = $this->endpointValidator?->requestIps('base_uri', $uri);
+            if ($attempts === 0 && !$refresh) {
+                if ($tokenProvider !== null) {
+                    $headers['Authorization'] = 'Bearer ' . $tokenProvider->getToken();
+                }
+                $headers = HttpHeaders::normalize($headers);
+            }
 
-                if ($resp->statusCode === 401 && $tokenProvider !== null) {
+            try {
+                if ($refresh) {
                     $tokenProvider->refresh();
                     $headers['Authorization'] = HttpHeaders::value('Authorization', 'Bearer ' . $tokenProvider->getToken());
-                    $this->assertEndpointAllowed($uri);
-                    $resp = $this->http->postJson($uri, $headers, $body, 10.0);
                 }
-
+                $resp = $this->http->postJson($uri, $headers, $body, 10.0, $ips, $this->maxResponseBytes);
+                $resp->assertWithinLimit($this->maxResponseBytes);
                 $code = $resp->statusCode;
-                if ($code === 429 || ($code >= 500 && $code <= 599)) {
-                    $this->sleepBackoff($attempts);
-                    $attempts++;
+                if ($code === 401 && !$refresh && $tokenProvider !== null) {
+                    $refresh = true;
                     continue;
                 }
-
-                return $this->decodeJson($resp);
-
-            } catch (InvalidHttpInput $e) {
-                throw $e;
-            } catch (\JsonException $e) {
-                $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $uri);
-                throw new \RuntimeException('Invalid JSON payload/response: ' . $safeMessage, 0, $e);
+                if ($code !== 429 && ($code < 500 || $code > 599)) {
+                    return $this->decodeJson($resp);
+                }
             } catch (\Throwable $e) {
+                HttpResponseTooLarge::rethrowIfPresent($e);
+                if ($e instanceof InvalidHttpInput) {
+                    throw $e;
+                }
+                if ($e instanceof \JsonException) {
+                    $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $uri);
+                    throw new \RuntimeException('Invalid JSON payload/response: ' . $safeMessage, 0, $e);
+                }
                 $lastError = $e;
-                $this->sleepBackoff($attempts);
-                $attempts++;
             }
+            $refresh = false;
+            $this->sleepBackoff($attempts);
+            $attempts++;
         }
         if ($lastError !== null) {
             $safeMessage = ExceptionMessageSanitizer::requestError($lastError->getMessage(), $uri);
@@ -239,13 +240,5 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
             return [];
         }
         return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
-    }
-
-    private function assertEndpointAllowed(string $uri): void
-    {
-        if ($this->endpointValidator === null) {
-            return;
-        }
-        ($this->endpointValidator)($uri);
     }
 }

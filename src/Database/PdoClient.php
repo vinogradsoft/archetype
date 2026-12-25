@@ -5,6 +5,7 @@ namespace Archetype\Database;
 
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlParameters;
 use PDO;
 use PDOException;
@@ -276,7 +277,8 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $this->transactionManager?->assertUsable();
         try {
             if ($select && ($bindValues === null || $bindValues === [])) {
-                $stmt = $this->connection->query($query);
+                $sql = $this->sqlForPdo($query, $this->getDriverName(), direct: true);
+                $stmt = $this->connection->query($sql);
                 if ($stmt === false) {
                     throw new \RuntimeException('Query failed to execute');
                 }
@@ -287,6 +289,20 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             $this->transactionManager?->recordStatementFailure($this->getDriverName(), $error);
             throw $error;
         }
+    }
+
+    // PDO_PGSQL scans for placeholders in query() as well as prepare().
+    // Keep the original SQL for logging and statement cache keys.
+    private function sqlForPdo(string $sql, ?string $driver, bool $direct = false): string
+    {
+        if ($driver !== 'pgsql' || (!str_contains($sql, ':') && !str_contains($sql, '?'))) {
+            return $sql;
+        }
+        // With emulation, query() sends doubled operator question marks verbatim.
+        $unescape = $direct && str_contains($sql, '??')
+            && (bool)$this->connection->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+        $sql = SqlFragments::specializePostgresSql($sql, $unescape);
+        return SqlParameters::forPostgresPrepare($sql);
     }
 
     /** @param DbBindValues|null $bindValues */
@@ -342,35 +358,36 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $cache = $this->statementCacheSize > 0;
         $cacheKey = $query;
         $keys = null;
-        if ($cache) {
-            if ($values !== null) {
-                $keys = count($values) === 1 ? array_key_first($values) : array_keys($values);
-                if ($values !== [] && $this->getDriverName() === 'mysql') {
-                    $cacheKey = $this->mysqlStatementKey($query, $values);
-                }
+        if ($cache && $values !== null) {
+            $keys = count($values) === 1 ? array_key_first($values) : array_keys($values);
+            if ($values !== [] && $this->getDriverName() === 'mysql') {
+                $cacheKey = $this->mysqlStatementKey($query, $values);
             }
-            $entry = $this->statementCache[$cacheKey] ?? null;
+        }
+        $entry = $cache ? ($this->statementCache[$cacheKey] ?? null) : null;
+        // An unchanged layout was checked before preparing this statement.
+        if ($entry === null || $entry->keys !== $keys) {
+            if ($values !== null && !array_is_list($values)) {
+                self::assertNamedKeys($values);
+            }
+            $entry = $entry?->forChangedLayout($keys, $values);
+        }
+        if ($cache) {
+            unset($this->statementCache[$cacheKey]);
             if ($entry !== null) {
-                unset($this->statementCache[$cacheKey]);
-                if ($entry->keys !== $keys) {
-                    $entry = $entry->forChangedLayout($keys, $values);
-                }
-                if ($entry !== null) {
-                    $this->statementCacheHits++;
-                    return $entry;
-                }
+                $this->statementCacheHits++;
+                return $entry;
             }
             $this->statementCacheMisses++;
         }
 
-        $sql = $query;
         $bindings = [];
         $driver = $this->getDriverName();
         if ($driver === 'mysql' && substr_count($query, ':') > 1) {
             // Native MySQL prepares need a distinct name for each occurrence.
             ['sql' => $sql, 'bindings' => $bindings] = SqlParameters::planNamedPlaceholders($query);
-        } elseif ($driver === 'pgsql') {
-            $sql = SqlParameters::forPostgresPrepare($query);
+        } else {
+            $sql = $this->sqlForPdo($query, $driver);
         }
         $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {
@@ -378,6 +395,18 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         }
 
         return new PdoStatementEntry($stmt, $cache ? $cacheKey : null, $bindings, $keys);
+    }
+
+    /** @param DbBindValues $values */
+    private static function assertNamedKeys(array $values): void
+    {
+        foreach ($values as $key => $_) {
+            $name = SqlParameters::bindingName($key)
+                ?? throw new \InvalidArgumentException('Named parameter key must have the form name or :name');
+            if ($key !== $name && array_key_exists($name, $values)) {
+                throw new \InvalidArgumentException("Duplicate named parameter :{$name}");
+            }
+        }
     }
 
     /**
@@ -443,18 +472,11 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     private function bindValues(PdoStatementEntry $entry, array $bindValues): void
     {
         $stmt = $entry->statement;
-        $named = !array_is_list($bindValues);
         $streams = [];
         foreach ($bindValues as $key => $raw) {
             $type = $this->bindingType($raw);
             $value = is_array($raw) ? $raw[0] : $raw;
-            if (is_string($key) && $key !== '') {
-                $slot = $key;
-            } elseif (!$named && is_int($key)) {
-                $slot = $key + 1;
-            } else {
-                throw new \InvalidArgumentException('Named parameter key must be a non-empty string');
-            }
+            $slot = is_int($key) ? $key + 1 : $key;
             if ($type === PDO::PARAM_LOB && is_resource($value)) {
                 // A repeated placeholder may be read more than once by the driver.
                 // Bind the same bytes at every occurrence, even for a non-seekable stream.

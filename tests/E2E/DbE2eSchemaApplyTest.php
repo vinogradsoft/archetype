@@ -66,7 +66,8 @@ final class DbE2eSchemaApplyTest extends TestCase
             $migration = $result->plan['migration'];
             self::assertSame($driver, $migration['driver']);
             self::assertSame($schema, $migration['schema']);
-            self::assertSame(['up' => [], 'down' => []], $migration['statements']);
+            self::assertSame([], $migration['up']['statements']);
+            self::assertSame([], $migration['down']['statements']);
 
             // A dry run still reads the live source, but must leave its table intact.
             unset($snapshot['tables'][$table]);
@@ -76,7 +77,7 @@ final class DbE2eSchemaApplyTest extends TestCase
                 '--allow-manual' => true, '--dry-run' => true, '--json' => true,
             ]));
             $preview = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
-            self::assertContains("DROP TABLE IF EXISTS {$quoted}", $preview['sqlDiff']['statements']);
+            self::assertContains("DROP TABLE IF EXISTS {$quoted}", $preview['sqlDiff']['up']['statements']);
             self::assertSame(0, $preview['apply']['policy']['attempts']);
             self::assertFalse($preview['apply']['historyRecorded']);
             self::assertSame([], $client->select("SELECT id FROM {$quoted}"));
@@ -142,6 +143,13 @@ final class DbE2eSchemaApplyTest extends TestCase
                 'lastAppliedAt' => '2026-08-02 00:00:00'], $all['summary']);
             self::assertNull($all['rows'][0]['actor']);
             self::assertNull($all['rows'][0]['error']);
+
+            $id = "ветер<info>тест</info>\nитог\u{2028}";
+            $client->update("UPDATE {$table} SET migration_id = :id WHERE migration_id = 'c'", ['id' => $id]);
+            self::assertSame(0, $command->execute($args, ['decorated' => true]));
+            self::assertStringContainsString('migration=ветер<info>тест</info>\nитог\u2028 statements=0', $command->getDisplay());
+            self::assertSame(0, $command->execute($args + ['--json' => true]));
+            self::assertSame($id, json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['rows'][0]['migrationId']);
         } finally {
             $client->update("DROP SCHEMA {$name} CASCADE");
         }
@@ -169,6 +177,10 @@ final class DbE2eSchemaApplyTest extends TestCase
             self::assertSame('pre', $pre['stage']);
             self::assertSame($id, $pre['migrationId']);
             self::assertFileDoesNotExist($report);
+            self::assertSame(41, $command->execute($args + ['--post-hook' => [$hook], '--dry-run' => true]));
+            self::assertStringNotContainsString('recorded as', $command->getDisplay());
+            self::assertFalse(json_decode(file_get_contents($payload), true, flags: JSON_THROW_ON_ERROR)['historyRecorded']);
+            self::assertFileDoesNotExist($report);
             self::assertSame($before, $tool->execute($status)->status);
             $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
             self::assertSame([], $client->select(
@@ -177,6 +189,7 @@ final class DbE2eSchemaApplyTest extends TestCase
             ));
 
             self::assertSame(41, $command->execute($args + ['--post-hook' => [$hook]]));
+            self::assertStringContainsString("Migration {$id} recorded as success", $command->getDisplay());
             $post = json_decode(file_get_contents($payload), true, flags: JSON_THROW_ON_ERROR);
             self::assertSame('post', $post['stage']);
             self::assertTrue($post['applied']);
@@ -186,6 +199,12 @@ final class DbE2eSchemaApplyTest extends TestCase
             self::assertSame([['status' => 'success']], $client->select(
                 'SELECT status FROM schema_migrations WHERE migration_id = :id', ['id' => $id]
             ));
+            self::assertSame(41, $command->execute($args + ['--post-hook' => [$hook]]));
+            self::assertStringContainsString("Migration {$id} already recorded as success, skipped", $command->getDisplay());
+            $duplicate = json_decode(file_get_contents($payload), true, flags: JSON_THROW_ON_ERROR);
+            self::assertTrue($duplicate['skipped']);
+            self::assertFalse($duplicate['historyRecorded']);
+            self::assertFileDoesNotExist($report);
             self::assertSame(0, $command->execute($args));
             $retry = json_decode(file_get_contents($report), true, flags: JSON_THROW_ON_ERROR)['apply'];
             self::assertTrue($retry['skipped']);
@@ -194,6 +213,72 @@ final class DbE2eSchemaApplyTest extends TestCase
             if (is_file($report)) {
                 unlink($report);
             }
+            $client->update("DROP TABLE IF EXISTS {$name}");
+            if ($tool->execute($status)->status['tableExists']) {
+                $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            }
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testStrictHookChecksPrecedeDdlAndRespectRecordedMigrations(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $name = 'strict_hook_' . bin2hex(random_bytes(6));
+        $from = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        $to = $this->writeSnapshot(['tables' => [$name => ['columns' => ['id' => ['type' => 'int', 'nullable' => false]]]]]);
+        $root = ProjectRoot::path('var/' . $name);
+        $pre = $root . '/pre.sh';
+        $post = $root . '/post.sh';
+        $ran = $root . '/ran';
+        $status = new SchemaOptions('status', db: $db);
+        $tool = new SchemaTool();
+        $before = $tool->execute($status)->status;
+        $id = $tool->execute(new SchemaOptions('apply', db: $db, from: $from, to: $to, dryRun: true))->applyInfo['migrationId'];
+        $command = new CommandTester(new SchemaCommand());
+        $args = [
+            'action' => 'apply', '--db' => $db, '--from' => $from, '--to' => $to, '--json' => true,
+            '--hook-policy' => 'repo-strict', '--pre-hook' => [$pre], '--post-hook' => [$post],
+        ];
+
+        self::assertTrue(mkdir($root, 0700, true));
+        try {
+            file_put_contents($post, "#!/bin/sh\necho post >> " . escapeshellarg($ran) . "\n");
+            file_put_contents($pre, "#!/bin/sh\nset -e\necho pre >> " . escapeshellarg($ran) . "\nchmod 0770 " . escapeshellarg($post) . "\n");
+            self::assertTrue(chmod($pre, 0700));
+            self::assertTrue(chmod($post, 0770));
+            // Even a rejected post hook must stop the whole migration at initial validation.
+            self::assertSame(2, $command->execute($args));
+            self::assertStringContainsString('group-writable', $command->getDisplay());
+            self::assertFileDoesNotExist($ran);
+            self::assertSame($before, $tool->execute($status)->status);
+            $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+            self::assertSame([], $client->select(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = {$schema} AND table_name = :name",
+                ['name' => $name]
+            ));
+
+            // The valid pre hook changes only post's mode. The second check must refuse it.
+            self::assertTrue(chmod($post, 0700));
+            self::assertSame(41, $command->execute($args));
+            $error = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['error'];
+            self::assertStringContainsString('group-writable', $error['message']);
+            self::assertStringContainsString("Migration {$id} recorded as success", $error['message']);
+            self::assertSame("pre\n", file_get_contents($ran));
+            self::assertSame([], $client->select("SELECT id FROM {$name}"));
+            self::assertSame([['status' => 'success']], $client->select(
+                'SELECT status FROM schema_migrations WHERE migration_id = :id', ['id' => $id]
+            ));
+            $retry = $tool->execute(new SchemaOptions('apply', db: $db, from: $from, to: $to));
+            self::assertTrue($retry->skipped);
+            self::assertSame(0, $retry->applyInfo['policy']['attempts']);
+        } finally {
+            foreach ([$pre, $post, $ran] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+            rmdir($root);
             $client->update("DROP TABLE IF EXISTS {$name}");
             if ($tool->execute($status)->status['tableExists']) {
                 $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
@@ -289,6 +374,13 @@ final class DbE2eSchemaApplyTest extends TestCase
             self::assertSame(['#1 ', '#2 ', '#3 '], array_map(static fn(string $error) => substr($error, 0, 3), $json['apply']['errors']));
             self::assertSame(implode("\n", $json['apply']['errors']), $json['apply']['history']['error']);
             self::assertSame('failed', $json['apply']['history']['status']);
+
+            $hook = $this->writeHookScript("#!/bin/sh\nexit 7\n");
+            self::assertSame(ToolException::EXIT_HOOK, $command->execute($args + ['--post-hook' => [$hook]]));
+            self::assertStringContainsString("Migration {$id} recorded as failed", $command->getDisplay());
+            self::assertSame([['status' => 'failed']], $client->select(
+                'SELECT status FROM schema_migrations WHERE migration_id = :id', ['id' => $id]
+            ));
         } finally {
             $client->update("DROP TABLE IF EXISTS {$name}");
             if (isset($id)) {
@@ -388,10 +480,10 @@ XML;
             ));
             $migration = $result->plan['migration'];
             self::assertSame($driver, $migration['driver']);
-            self::assertCount(2, $migration['statements']['up']);
-            self::assertCount(1, $migration['statements']['down']);
+            self::assertCount(2, $migration['up']['statements']);
+            self::assertCount(1, $migration['down']['statements']);
 
-            foreach ($migration['statements']['up'] as $statement) {
+            foreach ($migration['up']['statements'] as $statement) {
                 $client->update($statement);
             }
             self::assertCount(1, $client->select($lookup, ['name' => $table]));
@@ -406,15 +498,16 @@ XML;
             $repeat = (new SchemaTool())->execute(new SchemaOptions(
                 action: 'plan', from: $snapshot, toMapping: $paths, json: true,
             ));
-            self::assertSame(['up' => [], 'down' => []], $repeat->plan['migration']['statements']);
+            self::assertSame([], $repeat->plan['migration']['up']['statements']);
+            self::assertSame([], $repeat->plan['migration']['down']['statements']);
             $restore = (new SchemaSqlGenerator())->generate(
                 $exported,
                 ['tables' => []],
             );
-            self::assertSame($migration['statements']['down'], $restore['statements']);
-            $client->update($migration['statements']['down'][0]);
+            self::assertSame($migration['down']['statements'], $restore['up']['statements']);
+            $client->update($migration['down']['statements'][0]);
             self::assertSame([], $client->select($lookup, ['name' => $table]));
-            foreach ($restore['rollback'] as $statement) {
+            foreach ($restore['down']['statements'] as $statement) {
                 $client->update($statement);
             }
             $restored = (new SchemaExporter())->export($client);
@@ -451,11 +544,11 @@ XML;
         try {
             $client->update("INSERT INTO {$quoted} (id) VALUES (1)");
             self::assertCount(1, $client->select($keys, ['name' => $table]));
-            foreach ($diff['statements'] as $statement) {
+            foreach ($diff['up']['statements'] as $statement) {
                 $client->update($statement);
             }
             self::assertSame([], $client->select($keys, ['name' => $table]));
-            foreach ($diff['rollback'] as $statement) {
+            foreach ($diff['down']['statements'] as $statement) {
                 $client->update($statement);
             }
             self::assertCount(1, $client->select($keys, ['name' => $table]));
@@ -487,7 +580,11 @@ XML;
             $definition = $snapshot['tables'][$table];
             self::assertSame($driver, $snapshot['driver']);
             self::assertNull($definition['columns']['parent_id']['default']);
-            self::assertStringContainsString('NULL', $definition['columns']['label']['default']);
+            if ($driver === 'mysql') {
+                self::assertSame(['literal' => 'NULL'], $definition['columns']['label']['default']);
+            } else {
+                self::assertStringContainsString('NULL', $definition['columns']['label']['default']);
+            }
             $parent = $definition['foreignKeys'][$table . '_parent'];
             self::assertSame(['parent_tenant', 'parent_id'], $parent['columns']);
             self::assertSame(['tenant_id', 'id'], $parent['refColumns']);
@@ -527,12 +624,13 @@ XML;
         $client->update("CREATE TABLE {$stations} (id integer NOT NULL PRIMARY KEY)");
         try {
             $client->update("INSERT INTO {$stations} (id) VALUES (1)");
-            $plan = $tool->execute(new SchemaOptions(action: 'plan', db: $db, from: $from, to: $to, json: true));
+            $approval = $this->writeFile();
+            $plan = $tool->execute(new SchemaOptions(action: 'plan', db: $db, from: $from, to: $to, out: $approval));
             $migration = $plan->plan['migration'];
-            self::assertCount(3, $migration['statements']['up']);
+            self::assertCount(3, $migration['up']['statements']);
             $apply = $tool->execute(new SchemaOptions(action: 'apply', db: $db, from: $from, to: $to));
             self::assertTrue($apply->applied);
-            self::assertSame($migration['statements']['up'], $apply->sqlDiff['statements']);
+            self::assertSame($migration['up']['statements'], $apply->sqlDiff['up']['statements']);
             self::assertSame(3, $apply->executedStatements);
             $client->update("INSERT INTO {$notes} (id, station_id) VALUES (10, 1)");
             try {
@@ -548,11 +646,47 @@ XML;
             self::assertSame([], (new SchemaDiffer())->diff($export, $after)['changes']);
             $actual = $this->writeSnapshot($export);
             $repeat = $tool->execute(new SchemaOptions(action: 'plan', from: $actual, to: $to, json: true));
-            self::assertSame(['up' => [], 'down' => []], $repeat->plan['migration']['statements']);
+            self::assertSame([], $repeat->plan['migration']['up']['statements']);
+            self::assertSame([], $repeat->plan['migration']['down']['statements']);
 
-            $down = $tool->execute(new SchemaOptions(action: 'apply', db: $db, from: $from, to: $to, rollback: true));
+            $options = ['db' => $db, 'from' => $from, 'to' => $to, 'rollback' => true];
+            $strict = ['compatStrict' => true, 'manualStrict' => true, 'failOnUnapprovedManual' => true];
+            $preview = $tool->execute(new SchemaOptions('apply', ...$options, ...$strict, preflightOnly: true));
+            self::assertSame('block', $preview->applyInfo['preflight']['decision']);
+            self::assertSame(1, $preview->applyInfo['preflight']['compatibility']['breakingCount']);
+            $downKey = ['id' => $preview->applyInfo['migrationId'], 'direction' => 'down'];
+            $history = 'SELECT status, statements_count FROM schema_migrations WHERE migration_id = :id AND direction = :direction';
+            foreach ([20 => $strict, 23 => [], 24 => ['manualApprovalPlan' => $approval, 'failOnUnapprovedManual' => true]] as $code => $flags) {
+                try {
+                    $tool->execute(new SchemaOptions('apply', ...$options, ...$flags));
+                    self::fail('A blocked rollback reached the database.');
+                } catch (ToolException $error) {
+                    self::assertSame($code, $error->exitCode());
+                }
+                self::assertSame([], $client->select($history, $downKey));
+                self::assertCount(1, $client->select("SELECT id FROM {$notes} WHERE id = :id", ['id' => 10]));
+            }
+
+            $document = $plan->plan;
+            $document['migration']['down']['manualSteps'][0]['status'] = 'done';
+            file_put_contents($approval, json_encode($document, JSON_THROW_ON_ERROR));
+            $approved = new SchemaOptions(
+                'apply', ...$options, idempotentStrict: true, failOnUnapprovedManual: true, manualApprovalPlan: $approval,
+            );
+            $down = $tool->execute($approved);
             self::assertTrue($down->applied);
-            self::assertSame($migration['statements']['down'], $down->sqlDiff['rollback']);
+            self::assertTrue($down->applyInfo['manualApproval']['verified']);
+            self::assertSame($downKey['id'], $down->applyInfo['migrationId']);
+            self::assertSame(1, $down->executedStatements);
+            $row = $client->select($history, $downKey);
+            self::assertCount(1, $row);
+            self::assertSame('success', $row[0]['status']);
+            self::assertSame(1, (int)$row[0]['statements_count']);
+            $again = $tool->execute($approved);
+            self::assertTrue($again->skipped);
+            self::assertFalse($again->applyInfo['historyRecorded']);
+            self::assertSame($row, $client->select($history, $downKey));
+            self::assertSame($migration['down']['statements'], $down->sqlDiff['down']['statements']);
             self::assertArrayNotHasKey($notes, (new SchemaExporter())->export($client)['tables']);
             self::assertCount(1, $client->select("SELECT id FROM {$stations} WHERE id = 1"));
         } finally {
@@ -605,13 +739,13 @@ XML;
         $exporter = new SchemaExporter();
         $create = $generator->generate($empty, $target);
         try {
-            foreach ($create['statements'] as $statement) {
+            foreach ($create['up']['statements'] as $statement) {
                 $client->update($statement);
             }
             $actual = $exporter->export($client);
             $actual['tables'] = array_intersect_key($actual['tables'], $target['tables']);
             self::assertSame([], (new SchemaDiffer())->diff($actual, $target)['changes']);
-            self::assertSame([], $generator->generate($actual, $target)['statements']);
+            self::assertSame([], $generator->generate($actual, $target)['up']['statements']);
 
             $client->update("INSERT INTO {$group} (id, code) VALUES (1, 42)");
             $client->update("INSERT INTO {$member} (id, group_code) VALUES (11, 42)");
@@ -623,24 +757,24 @@ XML;
                 ];
             }
             $replace = $generator->generate($actual, $renamed);
-            foreach (['statements' => $renamed, 'rollback' => $target] as $direction => $expected) {
-                foreach ($replace[$direction] as $statement) {
+            foreach (['up' => $renamed, 'down' => $target] as $direction => $expected) {
+                foreach ($replace[$direction]['statements'] as $statement) {
                     $client->update($statement);
                 }
                 $current = $exporter->export($client);
                 $current['tables'] = array_intersect_key($current['tables'], $expected['tables']);
-                self::assertSame([], $generator->generate($current, $expected)['statements']);
+                self::assertSame([], $generator->generate($current, $expected)['up']['statements']);
                 self::assertCount(1, $client->select("SELECT id FROM {$group} WHERE lead_id = 11"));
             }
 
             $client->delete("DELETE FROM {$member} WHERE id = 11");
             self::assertCount(1, $client->select("SELECT id FROM {$group} WHERE lead_id IS NULL"));
             $drop = $generator->generate($target, $empty);
-            self::assertSame($create['rollback'], $drop['statements']);
-            self::assertSame($driver === 'pgsql', $drop['idempotent']);
-            $runs = $drop['idempotent'] ? 2 : 1;
+            self::assertSame($create['down']['statements'], $drop['up']['statements']);
+            self::assertSame($driver === 'pgsql', $drop['up']['idempotent']);
+            $runs = $drop['up']['idempotent'] ? 2 : 1;
             for ($run = 0; $run < $runs; ++$run) {
-                foreach ($drop['statements'] as $statement) {
+                foreach ($drop['up']['statements'] as $statement) {
                     $client->update($statement);
                 }
                 self::assertSame([], array_intersect_key($exporter->export($client)['tables'], $target['tables']));
@@ -677,7 +811,7 @@ XML;
         $generator = new SchemaSqlGenerator();
         $initial = $generator->generate(['tables' => []], $from);
         try {
-            foreach ($initial['statements'] as $statement) {
+            foreach ($initial['up']['statements'] as $statement) {
                 $client->update($statement);
             }
             foreach ([true, false] as $keepOldColumn) {
@@ -690,13 +824,13 @@ XML;
                     $to['tables'][$child]['foreignKeys']['fk_parent_' . $suffix]['refColumns'] = ['code'];
                 }
                 $plan = $generator->generate($from, $to);
-                foreach (['statements' => $to, 'rollback' => $from] as $direction => $expected) {
-                    foreach ($plan[$direction] as $statement) {
+                foreach (['up' => $to, 'down' => $from] as $direction => $expected) {
+                    foreach ($plan[$direction]['statements'] as $statement) {
                         $client->update($statement);
                     }
                     $actual = (new SchemaExporter())->export($client);
                     $actual['tables'] = array_intersect_key($actual['tables'], $from['tables']);
-                    self::assertSame([], $generator->generate($actual, $expected)['statements']);
+                    self::assertSame([], $generator->generate($actual, $expected)['up']['statements']);
                 }
             }
         } finally {
@@ -844,6 +978,7 @@ WHERE migration_id = :id AND direction = :direction',
                 to: $toFile,
                 db: $db,
                 rollback: true,
+                allowManual: true,
                 lockTimeoutSeconds: 5,
                 actor: $actor
             ));
@@ -881,6 +1016,24 @@ WHERE migration_id = :id AND direction = :direction',
                 $tableExistsAfterRollback = false;
             }
             self::assertFalse($tableExistsAfterRollback);
+
+            // Both attempts may have the same timestamp. Reusing a row also preserves its original id.
+            $up = new SchemaOptions('apply', db: $db, from: $fromFile, to: $toFile);
+            $down = new SchemaOptions('apply', db: $db, from: $fromFile, to: $toFile, rollback: true, allowManual: true);
+            foreach ([$up, $down, $up] as $change) {
+                $result = $tool->execute($change);
+                self::assertTrue($result->applied, $change->direction);
+                self::assertFalse($result->skipped);
+                self::assertTrue($result->applyInfo['historyRecorded']);
+                self::assertFalse($result->applyInfo['forced']);
+                self::assertSame($change->rollback ? $downMigrationId : $migrationId, $result->applyInfo['migrationId']);
+                $repeat = $tool->execute($change);
+                self::assertTrue($repeat->skipped);
+                self::assertFalse($repeat->applyInfo['historyRecorded']);
+                $tables = (new SchemaExporter())->export($client)['tables'];
+                self::assertSame(!$change->rollback, isset($tables[$table]));
+            }
+            self::assertSame([], $client->select('SELECT id FROM ' . $quotedTable));
 
             $client->update('DROP TABLE IF EXISTS ' . $quotedManualTable);
             $client->update(sprintf(

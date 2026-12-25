@@ -9,7 +9,7 @@ use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperDraft;
-use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Codegen\Parser\MapperXmlFile;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Planning\CompiledDml;
@@ -28,6 +28,7 @@ use Archetype\Codegen\Planning\RelationPlanner;
 use Archetype\Codegen\Planning\SingleRowUpdatePlanner;
 use Archetype\Codegen\Planning\SqlPlanner;
 use Archetype\Codegen\Planning\StatementPlanException;
+use Archetype\Codegen\Planning\UpsertWritePlanner;
 use Archetype\Codegen\Planning\WriteOperationPlanner;
 use Archetype\Codegen\Validation\MapperValidator;
 use Archetype\Mapping\Mapper;
@@ -49,7 +50,7 @@ final class MappingCompiler
         ?Mapper $hybrid = null,
         ?SqlDialect $dialect = null,
     ): CompiledMapping {
-        $xml = MapperXmlDocument::readFile($path);
+        $xml = MapperXmlFile::readFile($path);
         try {
             return $this->compileXml($xml, $interface, $profile, $fetchProfile, $hybrid, $dialect);
         } catch (MappingException $error) {
@@ -134,13 +135,22 @@ final class MappingCompiler
         $queries = $evictions = [];
         foreach ($linked->statements as $id => $method) {
             $queries[$id] = SqlPlanner::forStatement($method->statement, $parameters[$id], $target);
-            if ($method->statement->kind !== StatementIr::KIND_SELECT) {
+            $upsert = $method->statement->insert?->upsert;
+            if ($upsert !== null) {
+                $evictions[$id] = (new UpsertWritePlanner($linked, $method->statement, $upsert, $queries[$id]))->plan($collections);
+            } elseif ($method->statement->kind !== StatementIr::KIND_SELECT) {
                 $evictions[$id] = $direct->forStatement($method->statement, $collections);
             }
         }
         $updates = new SingleRowUpdatePlanner($linked, $parameters, $queries);
-        $operations = (new WriteOperationPlanner($mutations, $updates))->plan($linked, $collections);
-        $writes = new MapperWritePlan($linked->graph, $operations);
+        $operations = (new WriteOperationPlanner($mutations, $updates, $queries))->plan($linked, $collections);
+        $singleRows = [];
+        foreach ($operations as $operation) {
+            $update = $operation->update;
+            if ($update?->singleRow !== null) {
+                $singleRows[$update->steps[0]->statementId] = $update->singleRow;
+            }
+        }
         $statements = [];
         foreach ($linked->statements as $id => $method) {
             $statement = $method->statement;
@@ -154,9 +164,10 @@ final class MappingCompiler
                 : new CompiledDml(
                     $method, $bindings, $sql, $linked->graph, $cache,
                     InsertKeyPlanner::forStatement($mapper, $method),
-                    $evictions[$id], $writes->updates[$id] ?? null,
+                    $evictions[$id], $singleRows[$id] ?? null,
                 );
         }
+        $writes = new MapperWritePlan($linked->graph, $operations, $statements);
         return new CompiledMapping(
             $mapper, $target, $linked->symbols, $statements, CriteriaPlan::forMapper($linked, $statements), $cache,
             $writes, $relations->lazy, HydrationPlanner::forMapper($linked, $writes, $statements, $relations->lazy),
@@ -182,7 +193,7 @@ final class MappingCompiler
         ?string $fetchProfile = null,
         ?SqlDialect $dialect = null,
     ): MapperIr {
-        $xml = MapperXmlDocument::readFile($path);
+        $xml = MapperXmlFile::readFile($path);
         try {
             return $this->validateXml($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile, $dialect);
         } catch (MappingException $error) {

@@ -1,0 +1,8 @@
+<mapper namespace="Archetype\Codegen\Pagination\Mixed">
+  <pagination id="PostOrder" mode="keyset">
+    <field name="author" column="author_id" dir="asc"/>
+    <field name="status" column="status" dir="desc"/>
+    <field name="title" column="title" dir="asc"/>
+    <field name="id" column="id" dir="desc"/>
+  </pagination>
+</mapper>

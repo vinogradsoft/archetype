@@ -3,32 +3,45 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-final class HttpSecurityValidator
+/** One endpoint policy per configured client, shared by data and OAuth requests. */
+final readonly class HttpSecurityValidator
 {
-    /** @var null|callable(string):array<int,string> */
-    private $dnsResolver;
-
-    /** @param null|callable(string):array<int,string> $dnsResolver */
-    public function __construct(?callable $dnsResolver = null)
-    {
-        $this->dnsResolver = $dnsResolver;
-    }
+    /** @var null|\Closure(string):array<int,string> */
+    private ?\Closure $dnsResolver;
 
     /**
-     * Validates an HTTP endpoint URI and returns validated resolved IPs (pinning material).
-     *
-     * @param list<string> $hostAllowlist
-     * @return list<string> Validated resolved IPs for CURLOPT_RESOLVE pinning.
-     *                      Empty when pinning is not applicable (allow_private_network, IP literal, unresolved non-strict).
+     * @param null|callable(string):array<int,string> $dnsResolver
+     * @param list<string> $hostAllowlist Normalized host names.
      */
-    public function validateHttpEndpoint(
-        string $clientName,
-        string $endpointName,
-        string $uri,
-        bool $allowPrivateNetwork,
-        bool $strictDnsResolution,
-        array $hostAllowlist
-    ): array {
+    public function __construct(
+        ?callable $dnsResolver = null,
+        private string $clientName = 'default',
+        private bool $allowPrivateNetwork = false,
+        private bool $strictDnsResolution = false,
+        private array $hostAllowlist = [],
+    ) {
+        $this->dnsResolver = $dnsResolver === null ? null : \Closure::fromCallable($dnsResolver);
+    }
+
+    public function requiresPinning(): bool
+    {
+        return !$this->allowPrivateNetwork || $this->strictDnsResolution;
+    }
+
+    /** @return non-empty-list<string>|null Only null delegates address selection to the transport. */
+    public function requestIps(string $endpointName, string $uri): ?array
+    {
+        $ips = $this->validateHttpEndpoint($endpointName, $uri);
+        if ($ips === []) {
+            throw InvalidHttpInput::option($this->clientName, "{$endpointName} could not be resolved before sending");
+        }
+        return $ips;
+    }
+
+    /** @return list<string>|null A non-strict client can be created while DNS is unavailable. */
+    public function validateHttpEndpoint(string $endpointName, string $uri): ?array
+    {
+        $clientName = $this->clientName;
         $parts = parse_url($uri);
         if (!is_array($parts)) {
             $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
@@ -46,67 +59,37 @@ final class HttpSecurityValidator
             );
         }
 
-        if ($hostAllowlist !== [] && !in_array($host, $hostAllowlist, true)) {
+        if ($this->hostAllowlist !== [] && !in_array($host, $this->hostAllowlist, true)) {
             $safeHost = ExceptionMessageSanitizer::sanitizeOneLine($host);
             throw new \RuntimeException(
                 "Http client '{$clientName}' {$endpointName} host '{$safeHost}' is not in host_allowlist"
             );
         }
 
-        return $this->resolveValidatedIps(
-            host: $host,
-            allowPrivateNetwork: $allowPrivateNetwork,
-            strictDnsResolution: $strictDnsResolution,
-            clientName: $clientName,
-            endpointName: $endpointName,
-        );
-    }
-
-    /**
-     * Resolves DNS for a host, validates IPs, returns validated IPs for CURLOPT_RESOLVE pinning.
-     *
-     * Single owner of: DNS resolution → IP classification → pinning material.
-     *
-     * @return list<string> Validated resolved IPs. Empty when pinning is not applicable:
-     *                      - allow_private_network=true: no pinning, cURL resolves freely
-     *                      - IP literal host: no DNS to rebind
-     *                      - strict_dns_resolution=false + unresolved: preserves current non-strict semantics,
-     *                        cURL resolves freely
-     */
-    public function resolveValidatedIps(
-        string $host,
-        bool $allowPrivateNetwork,
-        bool $strictDnsResolution,
-        string $clientName,
-        string $endpointName,
-    ): array {
-        if ($allowPrivateNetwork) {
-            return [];
+        if (!$this->requiresPinning()) {
+            return null;
         }
 
-        if ($this->isLoopbackHost($host) || $this->isPrivateOrReservedIpHost($host)) {
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} points to private/reserved IP '{$host}'. " .
-                "Set allow_private_network=true explicitly if this is intended."
-            );
+        if (!$this->allowPrivateNetwork && $this->isPrivateOrReserved($host)) {
+            throw InvalidHttpInput::option($clientName, "{$endpointName} points to private/reserved IP '{$host}'. " .
+                "Set allow_private_network=true explicitly if this is intended.");
         }
 
-        $resolvedIps = $this->resolveHostIps($host);
-        if ($strictDnsResolution && filter_var($host, FILTER_VALIDATE_IP) === false && $resolvedIps === []) {
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} host '{$host}' could not be resolved under strict_dns_resolution"
-            );
+        try {
+            $resolvedIps = $this->resolveHostIps($host);
+        } catch (\Throwable) {
+            // Resolver exceptions can contain application secrets.
+            throw InvalidHttpInput::option($clientName, "{$endpointName} DNS resolution failed for host '{$host}'");
         }
-
+        if ($this->strictDnsResolution && $resolvedIps === []) {
+            throw InvalidHttpInput::option($clientName, "{$endpointName} host '{$host}' could not be resolved under strict_dns_resolution");
+        }
         foreach ($resolvedIps as $resolvedIp) {
-            if ($this->isLoopbackHost($resolvedIp) || $this->isPrivateOrReservedIpHost($resolvedIp)) {
-                throw new \RuntimeException(
-                    "Http client '{$clientName}' {$endpointName} host '{$host}' resolves to private/reserved IP '{$resolvedIp}'. " .
-                    "Set allow_private_network=true explicitly if this is intended."
-                );
+            if (!$this->allowPrivateNetwork && $this->isPrivateOrReserved($resolvedIp)) {
+                throw InvalidHttpInput::option($clientName, "{$endpointName} host '{$host}' resolves to private/reserved IP '{$resolvedIp}'. " .
+                    "Set allow_private_network=true explicitly if this is intended.");
             }
         }
-
         return $resolvedIps;
     }
 
@@ -182,7 +165,13 @@ final class HttpSecurityValidator
 
     public static function isValidHost(string $host): bool
     {
-        return filter_var($host, FILTER_VALIDATE_IP) !== false || preg_match('/^[a-z0-9.-]+\z/', $host) === 1;
+        // A numeric name with a root dot can be interpreted as an IP by the transport
+        // even when the resolver treats it as a distinct DNS name.
+        if (str_ends_with($host, '.') && preg_match('/^(?:(?:0x[0-9a-f]+|[0-9]+)\.)+\z/', $host) === 1) {
+            return false;
+        }
+        return filter_var($host, FILTER_VALIDATE_IP) !== false
+            || filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
     }
 
     /** Validate the shape without echoing endpoint or credential values. */
@@ -246,23 +235,32 @@ final class HttpSecurityValidator
         return $form;
     }
 
-    private function isLoopbackHost(string $host): bool
+    private function isPrivateOrReserved(string $host): bool
     {
-        if ($host === 'localhost' || $host === '::1') {
+        // Preserve direct loopback rejection even for padded octets outside FILTER_VALIDATE_IP.
+        if ($host === 'localhost' || preg_match('/^127(?:\.\d{1,3}){3}\z/', $host) === 1) {
             return true;
         }
-        return preg_match('/^127(?:\.\d{1,3}){3}$/', $host) === 1;
-    }
-
-    private function isPrivateOrReservedIpHost(string $host): bool
-    {
         if (filter_var($host, FILTER_VALIDATE_IP) === false) {
             return false;
         }
-        if ($this->isLoopbackHost($host)) {
-            return false;
+        $flags = FILTER_FLAG_GLOBAL_RANGE | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+        if (filter_var($host, FILTER_VALIDATE_IP, $flags) === false) {
+            return true;
         }
-        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        $bytes = inet_pton($host);
+        if ($bytes === false) {
+            return true;
+        }
+        if (strlen($bytes) === 4) {
+            // Exclude multicast and the deprecated 6to4 relay prefix.
+            return ord($bytes[0]) >= 224 || str_starts_with($bytes, "\xc0\x58\x63");
+        }
+
+        // Only global unicast (2000::/3). This also excludes NAT64 and mapped IPv4.
+        // PHP's global-range filter can still accept the 3fff::/20 documentation block.
+        return (ord($bytes[0]) & 0xe0) !== 0x20
+            || (str_starts_with($bytes, "\x3f\xff") && ord($bytes[2]) < 0x10);
     }
 
     /**
@@ -426,7 +424,7 @@ final class HttpSecurityValidator
         foreach ($ips as $ip) {
             $normalized = strtolower(trim($ip));
             if ($normalized === '' || filter_var($normalized, FILTER_VALIDATE_IP) === false) {
-                continue;
+                throw new \UnexpectedValueException('Invalid DNS address');
             }
             $out[$normalized] = true;
         }

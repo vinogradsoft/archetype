@@ -6,90 +6,119 @@ namespace Archetype\Database;
 final class NativeHttpTransport implements HttpTransportInterface
 {
     /**
-     * @var \Closure(string,array<int,mixed>):array{statusCode:int,body:string}
+     * @var \Closure(string,array<int,mixed>):int
      */
     private \Closure $curlPerformer;
 
     /**
-     * @var null|\Closure(string,int):list<string>
+     * @param null|callable(string,array<int,mixed>):int $curlPerformer
+     *        Pass response chunks to CURLOPT_WRITEFUNCTION and return only the HTTP status.
      */
-    private ?\Closure $resolveProvider;
-
-    /**
-     * @param null|callable(string,array<int,mixed>):array{statusCode:int,body:string} $curlPerformer
-     * @param null|callable(string,int):list<string> $resolveProvider Returns validated IPs for CURLOPT_RESOLVE pinning.
-     */
-    public function __construct(?callable $curlPerformer = null, ?callable $resolveProvider = null)
+    public function __construct(?callable $curlPerformer = null)
     {
         $this->curlPerformer = $curlPerformer !== null
             ? \Closure::fromCallable($curlPerformer)
-            : \Closure::fromCallable([$this, 'performCurlRequest']);
-        $this->resolveProvider = $resolveProvider !== null
-            ? \Closure::fromCallable($resolveProvider)
-            : null;
+            : $this->performCurlRequest(...);
+    }
+
+    #[\Override]
+    public function supportsIpPinning(): bool
+    {
+        return true;
     }
 
     #[\Override]
     public function postJson(
-        string $uri,
-        array $headers,
-        string $jsonBody,
-        float $timeoutSeconds
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] string $jsonBody,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
             headers: $headers,
             body: $jsonBody,
-            timeoutSeconds: $timeoutSeconds
+            timeoutSeconds: $timeoutSeconds,
+            pinnedIps: $pinnedIps,
+            maxResponseBytes: $maxResponseBytes,
         );
     }
 
     #[\Override]
     public function postForm(
-        string $uri,
-        array $headers,
-        array $formParams,
-        float $timeoutSeconds
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] array $formParams,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
             headers: $headers,
             body: http_build_query($formParams, '', '&', PHP_QUERY_RFC3986),
-            timeoutSeconds: $timeoutSeconds
+            timeoutSeconds: $timeoutSeconds,
+            pinnedIps: $pinnedIps,
+            maxResponseBytes: $maxResponseBytes,
         );
     }
 
     /**
      * @param array<string,string> $headers
+     * @param list<string>|null $pinnedIps
      */
     private function request(
-        string $uri,
-        array $headers,
-        string $body,
-        float $timeoutSeconds
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] string $body,
+        float $timeoutSeconds,
+        ?array $pinnedIps,
+        int $maxResponseBytes,
     ): HttpTransportResponse {
+        HttpTransportResponse::requireLimit($maxResponseBytes);
         $endpoint = HttpSecurityValidator::transportEndpoint($uri, 'native');
-        $resolveEntries = $this->buildResolveEntries($endpoint);
-        $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds, $resolveEntries);
-
-        try {
-            $result = ($this->curlPerformer)($uri, $options);
-        } catch (\Throwable $error) {
-            throw new \RuntimeException(ExceptionMessageSanitizer::transportError($error->getMessage(), $uri));
+        $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds);
+        if ($pinnedIps !== null) {
+            // A proxy could resolve the hostname independently of CURLOPT_RESOLVE.
+            $options[CURLOPT_PROXY] = '';
+            $host = strtolower($endpoint['host']);
+            $port = $endpoint['port'] ?? (strtolower($endpoint['scheme']) === 'https' ? 443 : 80);
+            $options[CURLOPT_RESOLVE] = [self::resolveEntry($host, $port, $pinnedIps)];
         }
 
-        return new HttpTransportResponse(
-            statusCode: $result['statusCode'],
-            body: $result['body']
-        );
+        $response = '';
+        $options[CURLOPT_WRITEFUNCTION] = static function (mixed $handle, string $chunk) use (&$response, $maxResponseBytes): int {
+            $length = strlen($chunk);
+            if ($response === null || $length > $maxResponseBytes - strlen($response)) {
+                // Release the partial body. A short write stops libcurl with CURLE_WRITE_ERROR.
+                $response = null;
+                return 0;
+            }
+            $response .= $chunk;
+            return $length;
+        };
+
+        try {
+            $status = ($this->curlPerformer)($uri, $options);
+            if ($response !== null) {
+                return new HttpTransportResponse($status, $response);
+            }
+        } catch (\Throwable $error) {
+            if ($response !== null) {
+                HttpResponseTooLarge::rethrowIfPresent($error);
+                throw new \RuntimeException(ExceptionMessageSanitizer::transportError($error->getMessage(), $uri));
+            }
+        }
+        throw new HttpResponseTooLarge($maxResponseBytes);
     }
 
     /**
      * @param array<string,string> $headers
-     * @param list<string> $resolveEntries CURLOPT_RESOLVE entries (e.g. ["host:port:ip1,ip2"])
      * @return array<int,mixed>
      */
-    private function buildCurlOptions(array $headers, string $body, float $timeoutSeconds, array $resolveEntries = []): array
+    private function buildCurlOptions(array $headers, string $body, float $timeoutSeconds): array
     {
         $timeoutMs = max(1, (int)ceil($timeoutSeconds * 1000));
         $curlHeaders = [];
@@ -99,7 +128,6 @@ final class NativeHttpTransport implements HttpTransportInterface
 
         $options = [
             CURLOPT_POST => true,
-            CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => $curlHeaders,
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_FOLLOWLOCATION => false,
@@ -111,10 +139,6 @@ final class NativeHttpTransport implements HttpTransportInterface
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
         ];
-
-        if ($resolveEntries !== []) {
-            $options[CURLOPT_RESOLVE] = $resolveEntries;
-        }
 
         $protocolMask = 0;
         if (defined('CURLPROTO_HTTP')) {
@@ -133,39 +157,25 @@ final class NativeHttpTransport implements HttpTransportInterface
         return $options;
     }
 
-    /**
-     * Builds CURLOPT_RESOLVE entries from the resolve provider for DNS pinning.
-     *
-     * @param array{scheme:string,host:string,port?:int,...} $parts
-     * @return list<string> Entries like ["host:port:ip1,ip2"], or empty if pinning is not applicable.
-     */
-    private function buildResolveEntries(array $parts): array
+    /** @param list<string> $ips */
+    private static function resolveEntry(string $host, int $port, array $ips): string
     {
-        if ($this->resolveProvider === null) {
-            return [];
+        if ($ips === [] || !HttpSecurityValidator::isValidHost($host)
+            || (filter_var($host, FILTER_VALIDATE_IP) !== false && $ips !== [$host])) {
+            throw new InvalidHttpInput('Invalid pinned HTTP destination', 'invalid pinned HTTP destination');
         }
-
-        $host = strtolower($parts['host']);
-        // IP literal — no DNS to rebind, skip pinning.
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return [];
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                throw new InvalidHttpInput('Invalid pinned HTTP address', 'invalid pinned HTTP address');
+            }
         }
-
-        $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
-
-        $ips = ($this->resolveProvider)($host, $port);
-        if ($ips === []) {
-            return [];
-        }
-
-        return [$host . ':' . $port . ':' . implode(',', $ips)];
+        return $host . ':' . $port . ':' . implode(',', $ips);
     }
 
     /**
      * @param array<int,mixed> $options
-     * @return array{statusCode:int,body:string}
      */
-    private function performCurlRequest(string $uri, array $options): array
+    private function performCurlRequest(string $uri, array $options): int
     {
         if (!function_exists('curl_init')) {
             throw new \RuntimeException('cURL extension is not available (ext-curl is required)');
@@ -180,8 +190,7 @@ final class NativeHttpTransport implements HttpTransportInterface
             throw new \RuntimeException('Unable to configure cURL request');
         }
 
-        $result = curl_exec($handle);
-        if (!is_string($result)) {
+        if (curl_exec($handle) !== true) {
             $message = curl_error($handle);
             if ($message === '') {
                 $message = 'unknown cURL transport error';
@@ -189,9 +198,6 @@ final class NativeHttpTransport implements HttpTransportInterface
             throw new \RuntimeException($message);
         }
 
-        return [
-            'statusCode' => curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
-            'body' => $result,
-        ];
+        return curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
     }
 }

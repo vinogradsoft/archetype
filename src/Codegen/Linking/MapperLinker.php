@@ -25,9 +25,15 @@ final class MapperLinker
         }
         try {
             $discriminators = $this->linkDiscriminators($mapper);
-            $results = $this->columns($mapper, $mapper->getResultMaps());
-            $writes = $this->columns($mapper, $mapper->getWriteMaps());
-            $statements = (new StatementLinker($results, $writes))->link($mapper);
+            $policyColumns = [];
+            foreach ([$mapper->getTenantColumn(), $mapper->getAuditCreatedByColumn(), $mapper->getAuditUpdatedByColumn()] as $column) {
+                if ($column !== null) {
+                    $policyColumns[MapColumns::policyKey($column)] = true;
+                }
+            }
+            $results = $this->columns($mapper, $mapper->getResultMaps(), $policyColumns);
+            $writes = $this->columns($mapper, $mapper->getWriteMaps(), $policyColumns);
+            $statements = (new StatementLinker($results, $writes, $dialect))->link($mapper);
         } finally {
             $mapper->seal();
         }
@@ -36,7 +42,7 @@ final class MapperLinker
         $lookups = (new PrimaryKeyLookupLinker($results, $queries))->link($mapper, $statements, $discriminators);
         $features = new MapperFeatures($mapper, $queries, $discriminators);
         $graph = new WriteGraph($mapper, $features->lookupWriteTargets, $discriminators);
-        $symbols = new MapperSymbols($mapper, $graph->enabled, $features);
+        $symbols = new MapperSymbols($mapper, $graph, $features);
         return new LinkedMapping(
             $mapper, $dialect, $features, $symbols, $graph, $statements, $queries, $lookups, $discriminators, $results, $writes,
         );
@@ -45,9 +51,10 @@ final class MapperLinker
     /**
      * @template T of ResultMapIr|WriteMapIr
      * @param array<string, T> $maps
+     * @param array<string, true> $policyColumns
      * @return array<string, MapColumns<T>>
      */
-    private function columns(MapperIr $mapper, array $maps): array
+    private function columns(MapperIr $mapper, array $maps, array $policyColumns): array
     {
         $columns = [];
         foreach ($maps as $id => $map) {
@@ -63,7 +70,7 @@ final class MapperLinker
                 }
                 $embedded[$property] = new EmbeddedMapping($ref, $target);
             }
-            $columns[$id] = new MapColumns($map, $embedded);
+            $columns[$id] = new MapColumns($map, $embedded, $policyColumns);
         }
         return $columns;
     }

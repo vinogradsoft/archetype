@@ -22,7 +22,9 @@ final class SqlNodeBuilder
 {
     use MapperParserHelpers;
 
-    private int $nextScope = 0;
+    private ?SqlLoopScopes $scopes = null;
+    /** @var \WeakMap<DOMElement, SqlNode> Immutable instructions with unassigned loop scopes. */
+    private \WeakMap $instructions;
 
     public function __construct(
         private readonly SqlFragmentCatalog $fragments = new SqlFragmentCatalog(),
@@ -31,13 +33,12 @@ final class SqlNodeBuilder
 
     /**
      * @param string[] $ignoreTags
-     * @param list<string> $stack
      * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes Lexers allowed by a static statement directive.
      * @return list<SqlNode>
      */
     public function buildSqlNodes(
         DOMElement $node,
-        array $stack = [],
+        ?string $fragment = null,
         array $ignoreTags = [],
         bool $allowDynamic = true,
         ?array $modes = null,
@@ -59,12 +60,11 @@ final class SqlNodeBuilder
         $text = '';
         $sources = [];
         $origin = null;
-        foreach ($this->fragments->expand($node, $stack, $ignoreTags) as [$child, $path]) {
-            $fragment = $path === [] ? null : $path[array_key_last($path)];
+        foreach ($this->fragments->expand($node, $fragment, $ignoreTags) as $source => $child) {
             if ($child instanceof \DOMText) {
                 // XML comments, CDATA and includes are transparent to the SQL lexer.
-                if ($fragment !== $origin) {
-                    $sources[strlen($text)] = $origin = $fragment;
+                if ($source !== $origin) {
+                    $sources[strlen($text)] = $origin = $source;
                 }
                 $text .= $child->data;
                 continue;
@@ -77,9 +77,13 @@ final class SqlNodeBuilder
             $origin = null;
             if (!$allowDynamic) {
                 $error = new MappingException("Nested tag is not allowed inside <{$node->nodeName}>", xmlLine: $child->getLineNo());
-                throw $fragment === null ? $error : $error->inFragment($fragment, $this->fragments->lineOf($fragment));
+                throw $source === null ? $error : $error->inFragment($source, $this->fragments->lineOf($source));
             }
-            $nodes[] = $this->instruction($child, $node, $path);
+            $instruction = $this->instruction($child, $node->tagName, $source);
+            // Only crossing from a definition into statement SQL creates an occurrence.
+            $nodes[] = $fragment === null && $source !== null && $this->scopes !== null
+                ? $this->scopes->instantiate($instruction)
+                : $instruction;
         }
         if ($text !== '' && !($trimEdges && trim($text) === '')) {
             $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect, modes: $modes);
@@ -90,54 +94,50 @@ final class SqlNodeBuilder
     /** An include may start or end mid-token. Only lex its text in the surrounding SQL. */
     public function validateUnusedFragments(): void
     {
-        foreach ($this->fragments->unused() as $id => $fragment) {
-            try {
-                foreach ($this->fragments->expand($fragment, [$id]) as [$child, $path]) {
-                    if ($child instanceof DOMElement) {
-                        $this->instruction($child, $fragment, $path);
-                    }
-                }
-            } catch (MappingException $error) {
-                throw $error->inFragment($id, $fragment->getLineNo());
-            }
+        foreach ($this->fragments->unused() as $id => $child) {
+            $this->instruction($child, 'sql', $id);
         }
     }
 
-    /** @param list<string> $path */
-    private function instruction(DOMElement $child, DOMElement $parent, array $path): SqlNode
+    private function instruction(DOMElement $child, string $parent, ?string $fragment): SqlNode
     {
+        if ($fragment !== null && isset($this->instructions[$child])) {
+            return $this->instructions[$child];
+        }
         try {
-            return match (SqlInstruction::tryFrom($child->nodeName)) {
-                SqlInstruction::If => $this->parseIfNode($child, $path),
-                SqlInstruction::Choose => $this->parseChooseNode($child, $path),
-                SqlInstruction::Where => $this->parseWhereNode($child, $path),
-                SqlInstruction::Set => $this->parseSetNode($child, $path),
-                SqlInstruction::Trim => $this->parseTrimNode($child, $path),
-                SqlInstruction::Foreach => $this->parseForeachNode($child, $path),
+            $instruction = match (SqlInstruction::tryFrom($child->nodeName)) {
+                SqlInstruction::If => $this->parseIfNode($child, $fragment),
+                SqlInstruction::Choose => $this->parseChooseNode($child, $fragment),
+                SqlInstruction::Where => $this->parseWhereNode($child, $fragment),
+                SqlInstruction::Set => $this->parseSetNode($child, $fragment),
+                SqlInstruction::Trim => $this->parseTrimNode($child, $fragment),
+                SqlInstruction::Foreach => $this->parseForeachNode($child, $fragment),
                 SqlInstruction::Bind => $this->parseBindNode($child),
                 null => throw new MappingException(
-                    "Nested tag is not allowed inside <{$parent->tagName}>: <{$child->tagName}>",
+                    "Nested tag is not allowed inside <{$parent}>: <{$child->tagName}>",
                     xmlLine: $child->getLineNo(),
                 ),
             };
         } catch (MappingException $error) {
-            $fragment = $path === [] ? null : $path[array_key_last($path)];
             throw $fragment === null ? $error : $error->inFragment($fragment, $this->fragments->lineOf($fragment));
         }
+        if ($fragment !== null) {
+            $this->instructions ??= new \WeakMap();
+            $this->instructions[$child] = $instruction;
+        }
+        return $instruction;
     }
 
-    /** @param list<string> $stack */
-    private function parseIfNode(DOMElement $node, array $stack): SqlIfNode
+    private function parseIfNode(DOMElement $node, ?string $fragment): SqlIfNode
     {
         $this->assertAllowedAttributes($node, ['test']);
         $test = $this->requireAttribute($node, 'test');
         $expr = $this->parseTestExpr($test);
-        $children = $this->buildSqlNodes($node, $stack);
+        $children = $this->buildSqlNodes($node, $fragment);
         return new SqlIfNode($expr, $children);
     }
 
-    /** @param list<string> $stack */
-    private function parseChooseNode(DOMElement $node, array $stack): SqlChooseNode
+    private function parseChooseNode(DOMElement $node, ?string $fragment): SqlChooseNode
     {
         $this->assertAllowedAttributes($node, []);
         $whens = [];
@@ -158,7 +158,7 @@ final class SqlNodeBuilder
                 $this->assertAllowedAttributes($child, ['test']);
                 $test = $this->requireAttribute($child, 'test');
                 $expr = $this->parseTestExpr($test);
-                $children = $this->buildSqlNodes($child, $stack);
+                $children = $this->buildSqlNodes($child, $fragment);
                 $whens[] = new SqlWhenNode($expr, $children);
                 continue;
             }
@@ -167,7 +167,7 @@ final class SqlNodeBuilder
                     throw new MappingException('Only one <otherwise> is allowed in <choose>');
                 }
                 $this->assertAllowedAttributes($child, []);
-                $otherwise = $this->buildSqlNodes($child, $stack);
+                $otherwise = $this->buildSqlNodes($child, $fragment);
                 continue;
             }
             throw new MappingException("Unsupported tag in <choose>: <{$child->nodeName}>");
@@ -180,24 +180,21 @@ final class SqlNodeBuilder
         return new SqlChooseNode($whens, $otherwise);
     }
 
-    /** @param list<string> $stack */
-    private function parseWhereNode(DOMElement $node, array $stack): SqlWhereNode
+    private function parseWhereNode(DOMElement $node, ?string $fragment): SqlWhereNode
     {
         $this->assertAllowedAttributes($node, []);
-        $children = $this->buildSqlNodes($node, $stack);
+        $children = $this->buildSqlNodes($node, $fragment);
         return new SqlWhereNode($children);
     }
 
-    /** @param list<string> $stack */
-    private function parseSetNode(DOMElement $node, array $stack): SqlSetNode
+    private function parseSetNode(DOMElement $node, ?string $fragment): SqlSetNode
     {
         $this->assertAllowedAttributes($node, []);
-        $children = $this->buildSqlNodes($node, $stack);
+        $children = $this->buildSqlNodes($node, $fragment);
         return new SqlSetNode($children);
     }
 
-    /** @param list<string> $stack */
-    private function parseTrimNode(DOMElement $node, array $stack): SqlTrimNode
+    private function parseTrimNode(DOMElement $node, ?string $fragment): SqlTrimNode
     {
         $this->assertAllowedAttributes($node, ['prefix', 'suffix', 'prefixOverrides', 'suffixOverrides']);
         $prefix = $this->readOptionalAttribute($node, 'prefix');
@@ -212,12 +209,11 @@ final class SqlNodeBuilder
         foreach ($suffixOverrides as $token) {
             $this->assertNoPlaceholderSyntaxInStaticSqlAttribute($token, '<trim>', 'suffixOverrides');
         }
-        $children = $this->buildSqlNodes($node, $stack);
+        $children = $this->buildSqlNodes($node, $fragment);
         return new SqlTrimNode($children, $prefix, $suffix, $prefixOverrides, $suffixOverrides);
     }
 
-    /** @param list<string> $stack */
-    private function parseForeachNode(DOMElement $node, array $stack): SqlForeachNode
+    private function parseForeachNode(DOMElement $node, ?string $fragment): SqlForeachNode
     {
         $this->assertAllowedAttributes($node, [
             'collection',
@@ -283,8 +279,10 @@ final class SqlNodeBuilder
             }
         }
 
-        $children = $this->buildSqlNodes($node, $stack);
-        return new SqlForeachNode($collection, $item, $index, $open, $close, $separator, $emptyMode, $emptySql, $children, ++$this->nextScope);
+        $children = $this->buildSqlNodes($node, $fragment);
+        $this->scopes ??= new SqlLoopScopes();
+        $scope = $fragment === null ? $this->scopes->next() : 0;
+        return new SqlForeachNode($collection, $item, $index, $open, $close, $separator, $emptyMode, $emptySql, $children, $scope);
     }
 
     private function sqlAttribute(DOMElement $node, string $name): ?string

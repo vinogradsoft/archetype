@@ -9,17 +9,37 @@ use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Planning\PropertyReadKind;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\E2E\UserProjects\Project;
+use Archetype\E2E\UserProjects\User;
+use Archetype\Mapper\ContextualWriteGraphMapper;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class Team
 {
     /** @param list<Member> $members */
     public function __construct(public int $id, public array $members) {}
+}
+
+final class TeamWithGetters
+{
+    public int $id = 10;
+    public array $members = [];
+
+    public function getMembers(): \Generator
+    {
+        yield from $this->members;
+    }
+
+    public function getList(): array
+    {
+        return $this->members;
+    }
 }
 
 final class Member
@@ -110,6 +130,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $compiler = new MappingCompiler();
         $mapping = $compiler->compileXml($xml);
         $team = $mapping->objects->results['Team'];
+        self::assertNotInstanceOf(ContextualWriteGraphMapper::class, $this->mapper);
         self::assertSame(['members'], array_keys(array_diff_key($team->paths, $team->properties)));
         self::assertSame(PropertyReadKind::Property, $team->paths['members']->kind);
         self::assertSame(PropertyReadKind::Reflection, $team->paths['members']->access(typeKnown: false));
@@ -121,6 +142,19 @@ final class CodegenOwnedBatchStateTest extends TestCase
             ['insert="addTeam" readAccess="getter"', '<id readAccess="reflection" property="id"'],
             $xml,
         ));
+    }
+
+    public function testReplayDependsOnTheSelectedReaderOfAnUnscopedCollection(): void
+    {
+        $xml = str_replace(
+            ['\Team" insert="addTeam"', '<id property="id"'],
+            ['\TeamWithGetters" insert="addTeam" readAccess="getter"', '<id readAccess="reflection" property="id"'],
+            self::XML,
+        );
+        $compiler = new MappingCompiler();
+        self::assertTrue($compiler->compileXml($xml)->writes->graph->contextual);
+        $array = str_replace('property="members"', 'property="list"', $xml);
+        self::assertFalse($compiler->compileXml($array)->writes->graph->contextual);
     }
 
     private function member(int $id): Member
@@ -382,15 +416,21 @@ final class CodegenOwnedBatchStateTest extends TestCase
 
     public static function detectedChanges(): iterable
     {
-        yield 'name saved by batch' => [false];
-        yield 'pending team change also needs an update' => [true];
+        yield 'name saved by batch' => [false, false];
+        yield 'pending team change also needs an update' => [true, false];
+        yield 'name saved by batch with swapped guards' => [false, true];
+        yield 'remaining team change uses the name guard' => [true, true];
     }
 
     /** @dataProvider detectedChanges */
-    public function testFlushDoesNotWriteTheSameColumnAgainAfterACascade(bool $move): void
+    public function testFlushDoesNotWriteTheSameColumnAgainAfterACascade(bool $move, bool $swapped): void
     {
         $this->trackRenames();
-        $member = $this->mapper->find(1);
+        $mapper = $swapped ? $this->generate(strtr(self::XML, [
+            'classPrefix="Teams"' => 'classPrefix="SwappedTeams"',
+            'fields.teamId' => 'fields.name', 'fields.name' => 'fields.teamId',
+        ])) : $this->mapper;
+        $member = $mapper->find(1);
         $member->name = 'renamed';
         if ($move) {
             $member->teamId = 11;
@@ -496,6 +536,54 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $work->flush();
         self::assertSame([['name' => 'next', 'team_id' => 11]], $this->db->select('SELECT name, team_id FROM members WHERE id = 2'));
         self::assertSame([1, 2], array_column($this->db->select('SELECT member_id FROM renames ORDER BY member_id'), 'member_id'));
+    }
+
+    public static function identityOrder(): iterable
+    {
+        yield 'control - owner first' => [false];
+        yield 'same graph - child attached first' => [true];
+    }
+
+    /** @dataProvider identityOrder */
+    public function testOwnedUpdateCanUseTheOwnerRegardlessOfIdentityOrder(bool $childFirst): void
+    {
+        $this->db->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT)');
+        $this->db->update('CREATE TABLE archetype_e2e_projects (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT)');
+        $this->db->insert("INSERT INTO archetype_e2e_users VALUES (10,'old@example.com')");
+        $this->db->insert("INSERT INTO archetype_e2e_projects VALUES (100,10,'alpha')");
+        $registry = GeneratedClasses::loadXml(ProjectRoot::path('tests/fixtures/xml/e2e/e2e-user-projects.xml'));
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => $this->db);
+        $context = new SessionContext();
+        $mapper = $registry::create($clients, $context);
+        $maps = new MapperRegistry([User::class => $mapper, Project::class => $mapper], $context);
+        $work = new UnitOfWork($maps, $this->db->getTransactionManager());
+        if ($childFirst) {
+            $project = new Project();
+            $project->id = 100;
+            $project->userId = 10;
+            $project->name = 'alpha';
+            $work->attach($project);
+        }
+        $user = $mapper->getUser(10);
+        if ($childFirst) {
+            self::assertSame($project, $user->projects[0]);
+        }
+        $user->email = 'new@example.com';
+        $user->projects[0]->name = 'beta';
+        $updates = [];
+        $this->db->setLogger(static function (string $kind, string $sql) use (&$updates): void {
+            if ($kind === 'update') {
+                $updates[] = $sql;
+            }
+        });
+        $work->flush();
+        $work->flush();
+        self::assertSame('beta', $this->db->select('SELECT name FROM archetype_e2e_projects WHERE id=100')[0]['name']);
+        self::assertSame('new@example.com', $this->db->select('SELECT email FROM archetype_e2e_users WHERE id=10')[0]['email']);
+        self::assertCount(2, $updates);
+        self::assertStringContainsString('archetype_e2e_users', $updates[0]);
+        self::assertStringContainsString('archetype_e2e_projects', $updates[1]);
     }
 
     public function testBatchOnlyChildDoesNotNeedAnIndividualUpdateAfterItsParentWroteIt(): void

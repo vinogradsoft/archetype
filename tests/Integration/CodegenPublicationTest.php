@@ -10,10 +10,14 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Codegen\Output\OutputException;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenPublicationTest extends TestCase
 {
@@ -91,6 +95,31 @@ final class CodegenPublicationTest extends TestCase
         self::assertFileExists($this->out . '/App/Alerts/AlertsRegistry.php');
         self::assertSame(['.', '..', 'App', 'Manual.php'], scandir($this->out));
         self::assertSame('handwritten', file_get_contents($this->out . '/Manual.php'));
+    }
+
+    public function testNonportableOutputNeverReplacesTheManagedGeneration(): void
+    {
+        $tool = new CodegenTool();
+        $inputs = [$this->weather, $this->alerts];
+        $tool->execute(new CodegenOptions($inputs, $this->out, managed: true));
+        $before = $this->snapshot($this->out);
+        self::assertArrayHasKey('.archetype-codegen.json', $before);
+        file_put_contents($this->weather, '<mapper namespace="App\Weather"><pagination id="NewPage"/></mapper>');
+        file_put_contents($this->alerts, <<<'XML'
+            <mapper namespace="App\Weather">
+                <pagination id="Page_NuL"/>
+            </mapper>
+            XML);
+        foreach ([true, false] as $preview) {
+            try {
+                $tool->execute(new CodegenOptions($inputs, $this->out, dryRun: $preview, managed: true));
+                self::fail('Reserved file name reached publication');
+            } catch (ToolException $error) {
+                self::assertStringContainsString('alerts.xml:2:', $error->getMessage());
+                self::assertStringContainsString("'NuL.php'", $error->getMessage());
+            }
+            self::assertSame($before, $this->snapshot($this->out));
+        }
     }
 
     public function testInvalidMergedNamespaceReportsItsOriginalRootAndKeepsThePublication(): void
@@ -209,6 +238,55 @@ PHP);
         self::assertSame($expected, $output->all());
     }
 
+    public static function modes(): iterable
+    {
+        yield 'ordinary' => [false];
+        yield 'managed' => [true];
+    }
+
+    /** @dataProvider modes */
+    public function testPortableFirstBuildPreviewReplacementAndLoad(bool $managed): void
+    {
+        $tool = new CodegenTool();
+        $root = $this->out . '/nested';
+        $namespace = $managed ? 'Test\Portable\Managed' : 'Test\Portable\Ordinary';
+        $registry = $namespace . ($managed ? '\ManagedRegistry' : '\OrdinaryRegistry');
+        $inputs = [$this->weather, $this->alerts];
+        foreach ([12, 12, 15] as $index => $value) {
+            if ($index === 2) {
+                $inputs = [$this->weather];
+            }
+            file_put_contents($this->weather, <<<XML
+                <mapper namespace="{$namespace}">
+                    <select id="temperature" resultType="array">SELECT {$value} AS t</select>
+                </mapper>
+                XML);
+            $before = $this->snapshot($this->root);
+            $plan = $tool->execute(new CodegenOptions($inputs, $root, dryRun: true, managed: $managed));
+            self::assertSame($before, $this->snapshot($this->root));
+            $actual = $tool->execute(new CodegenOptions($inputs, $root, managed: $managed));
+            self::assertSame($plan->generatedPaths, $actual->generatedPaths);
+            self::assertSame($plan->changes, $actual->changes);
+            self::assertSame($managed, is_file($root . '/.archetype-codegen.json'));
+            self::assertDirectoryDoesNotExist($root . '/.archetype-codegen.tmp');
+            if ($index === 1) {
+                self::assertSame($before, $this->snapshot($this->root));
+            }
+        }
+        self::assertSame(!$managed, is_file($root . '/App/Alerts/AlertsMapper.php'));
+        if ($managed) {
+            self::assertContains('update', $actual->changes);
+            self::assertContains('remove', $actual->changes);
+            self::assertDirectoryDoesNotExist($root . '/App/Alerts');
+        }
+        foreach ($actual->generatedPaths as $path) {
+            require_once $path;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        self::assertSame([['t' => 15]], $registry::create($clients, new SessionContext())->temperature());
+    }
+
     public function testCollisionsIdentifyBothSourcesBeforeAnyFileCanBeReplaced(): void
     {
         $output = new GeneratedFiles();
@@ -284,7 +362,8 @@ PHP);
         self::assertSame([], $repeat->writes);
     }
 
-    public function testConcurrentFirstBuildsLeaveOneCompletePublication(): void
+    /** @dataProvider modes */
+    public function testConcurrentFirstBuildsLeaveOneCompletePublication(bool $managed): void
     {
         $worker = <<<'PHP'
 require $argv[1];
@@ -294,7 +373,7 @@ if (fgets(STDIN) === false) {
     exit(1);
 }
 try {
-    $tool->execute(new \Archetype\Tool\CodegenOptions([$argv[2]], $argv[3], managed: true));
+    $tool->execute(new \Archetype\Tool\CodegenOptions([$argv[2]], $argv[3], managed: $argv[4] === 'managed'));
 } catch (\Archetype\Tool\ToolException $error) {
     fwrite(STDERR, $error->getMessage());
     exit($error->exitCode());
@@ -303,11 +382,20 @@ PHP;
         $autoload = dirname(__DIR__, 2) . '/vendor/autoload.php';
         $jobs = $expected = $completed = [];
         foreach ([$this->weather, $this->alerts, $this->root . '/in'] as $index => $input) {
+            if (!$managed) {
+                // Ordinary builds replace the same paths. Each contender supplies two different queries.
+                $input = $this->root . '/set-' . $index;
+                mkdir($input);
+                foreach ([$this->weather, $this->alerts] as $file) {
+                    $xml = preg_replace('/SELECT \d+/', 'SELECT ' . ($index + 20), file_get_contents($file));
+                    file_put_contents($input . '/' . basename($file), $xml);
+                }
+            }
             $clean = $this->root . '/clean-' . $index;
-            (new CodegenTool())->execute(new CodegenOptions([$input], $clean, managed: true));
+            (new CodegenTool())->execute(new CodegenOptions([$input], $clean, managed: $managed));
             $expected[] = $this->snapshot($clean);
             $proc = proc_open(
-                [PHP_BINARY, '-r', $worker, $autoload, $input, $this->out],
+                [PHP_BINARY, '-r', $worker, $autoload, $input, $this->out, $managed ? 'managed' : 'ordinary'],
                 [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
                 $pipes
             );
@@ -480,6 +568,25 @@ PHP;
     }
 
     /** @group security */
+    public function testPreviewRejectsTheSameLinkedCreationParentAsTheFirstBuild(): void
+    {
+        mkdir($this->root . '/builds', 0700);
+        symlink($this->root . '/builds', $this->root . '/trusted');
+        $destination = $this->root . '/trusted/first';
+        $files = new GeneratedFiles();
+        $files->add('sample', ['App/Example.php' => '<?php return 1;']);
+        foreach ([true, false] as $preview) {
+            try {
+                GenerationPublisher::publish($files, $destination, $preview, [$this->weather]);
+                self::fail('The linked parent must not be used to create the output directory');
+            } catch (OutputException $failure) {
+                self::assertStringContainsString('trusted', $failure->getMessage());
+            }
+            self::assertDirectoryDoesNotExist($destination);
+        }
+    }
+
+    /** @group security */
     public function testOrdinaryPublicationCannotOverwriteManagedFilesOrFollowLinks(): void
     {
         (new CodegenTool())->execute(new CodegenOptions([$this->weather], $this->out, managed: true));
@@ -494,6 +601,10 @@ PHP;
             ['alias/.', 'Other.php'],
             ['.', '.archetype-codegen.tmp/extra'],
             ['.', '.archetype-codegen.json'],
+            ['.', '.archetype-xml-merge.tmp/extra'],
+            ['.', '.archetype-xml-merge.json'],
+            ['.archetype-xml-merge.tmp', 'Other.php'],
+            ['.', 'nested/.archetype-codegen.tmp/extra'],
         ] as [$base, $name]) {
             $output = new GeneratedFiles();
             $output->add('custom', [$name => 'new']);

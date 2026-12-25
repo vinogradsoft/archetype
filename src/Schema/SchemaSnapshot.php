@@ -7,7 +7,8 @@ use InvalidArgumentException;
 
 /**
  * @internal
- * @phpstan-type ColumnDefinition array{type:string, nullable:bool, default?:mixed}
+ * @phpstan-import-type Literal from MySqlDefault
+ * @phpstan-type ColumnDefinition array{type:string, nullable:bool, default?:string|int|float|bool|Literal|null}
  * @phpstan-type IndexDefinition array{columns:string[], unique?:bool}
  * @phpstan-type ForeignKeyDefinition array{
  *     columns:string[], refTable:string, refColumns:string[], onUpdate?:?string, onDelete?:?string
@@ -39,14 +40,30 @@ final class SchemaSnapshot
     }
 
     /**
-     * Validate key references after all tables are known, regardless of input order.
+     * Resolve defaults and key references once the driver and all tables are known.
      *
      * @param array<string,TableDefinition> $tables
      * @return array<string,TableDefinition>
      */
-    public static function resolveKeys(array $tables): array
+    public static function resolve(?string $driver, array $tables): array
     {
         foreach ($tables as $name => $table) {
+            foreach ($table['columns'] as $column => $definition) {
+                $default = $definition['default'] ?? null;
+                if ($default === null) {
+                    continue;
+                }
+                if ($driver === 'mysql') {
+                    $value = MySqlDefault::fromSnapshot(
+                        $default, $definition['type'], $definition['nullable'], "tables.{$name}.columns.{$column}.default"
+                    );
+                    if ($value !== $default) {
+                        $tables[$name]['columns'][$column] = ['default' => $value] + $definition;
+                    }
+                } elseif (is_array($default)) {
+                    throw new InvalidArgumentException("Literal defaults require MySQL at tables.{$name}.columns.{$column}.default.");
+                }
+            }
             $primaryKey = $table['primaryKey'] ?? [];
             if ($primaryKey !== []) {
                 self::requireColumns($table, $primaryKey, "tables.{$name}.primaryKey");
@@ -115,7 +132,7 @@ final class SchemaSnapshot
     /** @return Snapshot */
     public static function fromJson(string $json): array
     {
-        $data = json_decode($json, true);
+        $data = json_decode($json, true, flags: JSON_BIGINT_AS_STRING);
         if (!is_array($data) || !is_array($data['tables'] ?? null)) {
             throw new InvalidArgumentException('Expected a tables object. Use an empty object for an empty schema.');
         }
@@ -132,7 +149,7 @@ final class SchemaSnapshot
                 if (!is_string($column) || $column === '' || !is_array($def)
                     || !is_string($def['type'] ?? null) || trim($def['type']) === ''
                     || !is_bool($def['nullable'] ?? null)
-                    || (isset($def['default']) && !is_scalar($def['default']))) {
+                    || (isset($def['default']) && !is_scalar($def['default']) && !MySqlDefault::isLiteral($def['default']))) {
                     throw new InvalidArgumentException("Invalid column at tables.{$name}.columns.{$column}.");
                 }
             }

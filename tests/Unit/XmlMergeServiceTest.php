@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Codegen\Parser\MapperXmlFile;
 use Archetype\XmlMerge\XmlMergeException;
 use Archetype\XmlMerge\XmlMergeService;
 use PHPUnit\Framework\TestCase;
@@ -173,6 +175,67 @@ XML);
         self::assertSame($base, $result->sourceOf('App\Weather', 'statement', 'read', 'pg'));
         self::assertNull($result->sourceOf('App\Weather', 'statement', 'read', 'mysql'));
         self::assertStringNotContainsString('UPDATE', $result->mergedXml['App\Weather']);
+    }
+
+    public function testProfileReplacementsKeepTheirPositionAndTheWinningSourcesForConflicts(): void
+    {
+        $base = $this->writeXml('base.xml', <<<'XML'
+            <mapper namespace="App">
+              <select id="read" profile="pg">SELECT 1</select>
+              <select id="read">SELECT 2</select>
+              <select id="read" profile="sqlite">SELECT 3</select>
+            </mapper>
+            XML);
+        $overrides = $this->writeXml('overrides.xml', <<<'XML'
+            <mapper namespace="App">
+              <select id="read" profile="mysql">SELECT 4</select>
+              <select id="read" profile="pg">SELECT 5</select>
+            </mapper>
+            XML);
+        $conflicts = $this->writeXml('conflicts.xml', <<<'XML'
+            <mapper namespace="App">
+              <insert id="read" profile="sqlite">INSERT INTO t VALUES (6)</insert>
+              <update id="read" profile="extra">UPDATE t SET x = 7</update>
+              <select id="read" profile="mysql">SELECT 8</select>
+            </mapper>
+            XML);
+        $result = (new XmlMergeService())->mergeFiles([$base, $overrides, $conflicts], failOnConflict: false);
+        self::assertSame([$base, $overrides], array_column($result->conflicts, 'currentFile'));
+        self::assertSame(['sqlite', 'extra'], array_column($result->conflicts, 'profile'));
+        self::assertSame($base, $result->sourceOf('App', 'statement', 'read'));
+        self::assertNull($result->sourceOf('App', 'statement', 'read', 'extra'));
+        self::assertSame($overrides, $result->sourceOf('App', 'statement', 'read', 'pg'));
+        self::assertSame(3, $result->origin('App', 'statement', 'read', 'pg')->line);
+        self::assertSame($conflicts, $result->sourceOf('App', 'statement', 'read', 'mysql'));
+        $doc = new \DOMDocument();
+        self::assertTrue($doc->loadXML($result->mergedXml['App']));
+        self::assertSame('SELECT 5SELECT 2SELECT 3SELECT 8', $doc->documentElement->textContent);
+    }
+
+    public function testPreValidationNamesCannotOverwriteAnotherMapperOrAProfileThroughReportSeparators(): void
+    {
+        $base = $this->writeXml('base.xml', <<<'XML'
+            <mapper namespace="App">
+              <sql id="one|sql|two">a</sql>
+              <select id="read" profile="pg">SELECT 1</select>
+              <select id="read">SELECT 2</select>
+            </mapper>
+            XML);
+        $other = $this->writeXml('other.xml', '<mapper interface="App|sql|one"><sql id="two">b</sql></mapper>');
+        $invalid = $this->writeXml('invalid.xml', <<<'XML'
+            <mapper namespace="App">
+              <select id="read|pg">SELECT 3</select>
+              <select id="read" profile="">SELECT 4</select>
+            </mapper>
+            XML);
+        $result = (new XmlMergeService())->mergeFiles([$base, $other, $invalid]);
+        self::assertSame($base, $result->sourceOf('App', 'sql', 'one|sql|two'));
+        self::assertSame($other, $result->sourceOf('App|sql|one', 'sql', 'two'));
+        self::assertSame($base, $result->sourceOf('App', 'statement', 'read', 'pg'));
+        self::assertSame($invalid, $result->sourceOf('App', 'statement', 'read|pg'));
+        self::assertSame($base, $result->sourceOf('App', 'statement', 'read'));
+        self::assertSame($invalid, $result->sourceOf('App', 'statement', 'read', ''));
+        self::assertSame(4, substr_count($result->mergedXml['App'], '<select '));
     }
 
     public function testMapperKeyUsesTheSameNamespaceAsTheParser(): void
@@ -377,8 +440,33 @@ XML
         $second = $service->mergeFiles([$a, $b]);
 
         self::assertSame($first->mergedXml, $second->mergedXml);
-        self::assertEquals($first->origins, $second->origins);
+        self::assertEquals(iterator_to_array($first->origins()), iterator_to_array($second->origins()));
         self::assertSame(count($first->conflicts), count($second->conflicts));
+    }
+
+    public function testReportOrderIncludesSeparatorsWhenOneNameIsAPrefixOfAnother(): void
+    {
+        $base = $this->writeXml('a.xml', <<<'XML'
+            <mapper namespace="App">
+              <select id="read" profile="pg">SELECT 1</select>
+              <select id="readOne">SELECT 2</select>
+              <select id="read">SELECT 3</select>
+            </mapper>
+            XML);
+        $child = $this->writeXml('b.xml', '<mapper namespace="App\Sub"><sql id="filter">x</sql></mapper>');
+        $result = (new XmlMergeService())->mergeFiles([$base, $child]);
+        self::assertSame(['App', 'App\Sub'], array_keys($result->mergedXml));
+        self::assertSame([
+            ['App\Sub', 'mapper', null, null],
+            ['App\Sub', 'sql', 'filter', null],
+            ['App', 'mapper', null, null],
+            ['App', 'statement', 'read', null],
+            ['App', 'statement', 'readOne', null],
+            ['App', 'statement', 'read', 'pg'],
+        ], array_map(
+            static fn($origin) => [$origin->mapperKey, $origin->kind, $origin->id, $origin->profile],
+            iterator_to_array($result->origins()),
+        ));
     }
 
     public function testOriginMapCoversMapperStatementResultMapAndSql(): void
@@ -420,7 +508,7 @@ XML
 
         $entryKinds = array_map(
             static fn($entry): string => $entry->kind . ':' . ($entry->id ?? ''),
-            $result->origins
+            iterator_to_array($result->origins())
         );
         self::assertContains('mapper:', $entryKinds);
         self::assertContains('statement:findUser', $entryKinds);
@@ -449,21 +537,16 @@ XML
 XML
         );
 
-        $service = new XmlMergeService();
-        $capture = new \ReflectionMethod(XmlMergeService::class, 'captureXmlFileSignatures');
         $real = realpath($inside);
         self::assertIsString($real);
-        /** @var array<string, array{dev:int,ino:int,hash:string}> $signatures */
-        $signatures = $capture->invoke($service, [$real], 10_485_760);
+        $signature = MapperXmlFile::capture($real, MapperXmlDocument::maxBytes());
 
         @unlink($inside);
         symlink($outside, $inside);
 
-        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'readValidatedXmlFile');
-
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');
-        $revalidate->invoke($service, $real, $signatures[$real] ?? null, 10_485_760);
+        $signature->read();
     }
 
     public function testRevalidationRejectsRegularFileSwapAfterValidation(): void
@@ -478,12 +561,9 @@ XML
 XML
         );
 
-        $service = new XmlMergeService();
-        $capture = new \ReflectionMethod(XmlMergeService::class, 'captureXmlFileSignatures');
         $real = realpath($file);
         self::assertIsString($real);
-        /** @var array<string, array{dev:int,ino:int,hash:string}> $signatures */
-        $signatures = $capture->invoke($service, [$real], 10_485_760);
+        $signature = MapperXmlFile::capture($real, MapperXmlDocument::maxBytes());
 
         @unlink($file);
         file_put_contents(
@@ -496,11 +576,9 @@ XML
 XML
         );
 
-        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'readValidatedXmlFile');
-
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');
-        $revalidate->invoke($service, $real, $signatures[$real] ?? null, 10_485_760);
+        $signature->read();
     }
 
     private function writeXml(string $name, string $contents): string

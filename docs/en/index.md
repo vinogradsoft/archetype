@@ -4,6 +4,8 @@
 
 > [!WARNING]
 > Archetype is still in development. Try it with disposable data. APIs, mappings and generated code can change before the first stable release.
+>
+> We test Archetype on Linux. Windows is untested and currently unsupported.
 
 Start with a question you can answer by running a few lines of PHP. If you read a temperature of `12`, set it to `15` and load the station again, which value comes back?
 

@@ -12,6 +12,7 @@ use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\SqlInputsIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\UpsertIr;
 use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
@@ -89,6 +90,7 @@ XML;
         yield 'default profile' => ['profile/profile-select.xml'];
         yield 'selected profile' => ['profile/profile-select.xml', 'pg'];
         yield 'upsert families' => ['codegen/codegen-bulk-upsert.xml'];
+        yield 'upsert with managed state and collection cache' => ['codegen/codegen-collection-upsert.xml'];
         yield 'criteria' => ['codegen/codegen-criteria.xml'];
         yield 'criteria and offset page' => ['e2e/e2e-pessimistic-lock.xml'];
         yield 'keyset page' => ['codegen/codegen-pagination-keyset.xml'];
@@ -177,9 +179,7 @@ XML;
         $draft = new MapperDraft(new MapperIr('Example'), dialect: SqlDialect::Sqlite);
         $draft->mapper->addStatement(new StatementIr(
             'insert', 'put', $sql,
-            insert: new InsertOptionsIr(
-                returning: 'id', upsertDialect: 'pg', upsertConflictColumns: ['id'], upsertUpdateColumns: ['note'],
-            ),
+            insert: new InsertOptionsIr(returning: 'id', upsert: new UpsertIr('pg', ['id'], ['note'])),
             inputs: new SqlInputsIr(params: ['id', 'note']),
         ));
         self::assertSame($sql, $compiler->validateDraft($draft)->getStatement('put')->sql);
@@ -206,6 +206,26 @@ XML;
         yield 'target' => [SqlDialect::MySql, '', 'requires upsert="mysql"'];
     }
 
+    public function testManualUpsertNeedsTheActualTenantBindingInValues(): void
+    {
+        $compiler = new MappingCompiler();
+        $draft = new MapperDraft(new MapperIr('Example'));
+        $draft->mapper->addStatement(new StatementIr(
+            'insert', 'put', 'INSERT INTO tags (id) VALUES (1)',
+            insert: new InsertOptionsIr(upsert: new UpsertIr('pg', ['org_id', 'id'], ['note']), policyValues: ['org_id' => ':other']),
+            tenantColumn: 'tags.org_id', tenantParam: 'org',
+        ));
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail("{$method} accepted a mismatched tenant binding");
+            } catch (MappingException $error) {
+                self::assertSame('put', $error->statementId);
+                self::assertStringContainsString("bind tenantColumn 'org_id' to tenantParam", $error->description);
+            }
+        }
+    }
+
     /** @dataProvider invalidUpsertDrafts */
     public function testInvalidUpsertInAManualDraftFailsBeforePlanning(?SqlDialect $target, string $tail, string $reason): void
     {
@@ -214,7 +234,7 @@ XML;
         $draft->mapper->setProfile('archive');
         $draft->mapper->addStatement(new StatementIr(
             'insert', 'put', 'INSERT INTO tags (id) VALUES (1)' . $tail,
-            insert: new InsertOptionsIr(returning: 'id', upsertDialect: 'pg', upsertConflictColumns: ['id']),
+            insert: new InsertOptionsIr(returning: 'id', upsert: new UpsertIr('pg', ['id'])),
             profile: 'archive',
         ));
         foreach (['validateDraft', 'compileDraft'] as $method) {
@@ -600,9 +620,9 @@ XML;
         $pg = $bulk->getStatement('upsertUserPg');
         self::assertNull($pg->select);
         self::assertInstanceOf(InsertOptionsIr::class, $pg->insert);
-        self::assertSame('pg', $pg->insert->upsertDialect);
+        self::assertSame('pg', $pg->insert->upsert->dialect);
         self::assertSame('id', $pg->insert->returning);
-        self::assertSame(['email', 'name'], $pg->insert->upsertUpdateColumns);
+        self::assertSame(['email', 'name'], $pg->insert->upsert->updateColumns);
     }
 
     public function testGraphUsesBoundArgumentsAndPreservesDependencyOrder(): void
@@ -792,6 +812,36 @@ XML;
             }
         }
         $this->assertConsumed($draft);
+    }
+
+    /** @dataProvider embeddedReferences */
+    public function testPolicyCollisionAfterPrefixExpansionIdentifiesTheReference(string $kind): void
+    {
+        $field = $kind === 'resultMap' ? 'result' : 'field';
+        $xml = <<<XML
+            <mapper namespace="App\Docs" auditCreatedByColumn="docs.created_by" auditActorParam="actor">
+              <embeddableMap id="Stamp" type="App\Stamp"><result property="user" column="By"/></embeddableMap>
+              <{$kind} id="Doc" type="App\Doc">
+                <{$field} property="creator" column="created_by"/>
+                <embeddable property="stamp" map="Stamp" columnPrefix="CREATED_"/>
+              </{$kind}>
+            </mapper>
+            XML;
+        $compiler = new MappingCompiler();
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail('A prefix created a second policy property.');
+            } catch (MappingException $error) {
+                self::assertSame($kind, $error->definitionKind);
+                self::assertSame('Doc', $error->definitionId);
+                self::assertSame('stamp', $error->definitionProperty);
+                self::assertSame(5, $error->xmlLine);
+                self::assertStringContainsString('created_by', $error->description);
+                self::assertStringContainsString('stamp.user', $error->description);
+            }
+        }
     }
 
     public static function invalidEmbeddedInputs(): iterable

@@ -15,9 +15,10 @@ use PHPUnit\Framework\TestCase;
 
 final class StatementAnalyzerTest extends TestCase
 {
-    private function statement(string $body): StatementIr
+    private function statement(string $body, ?string $substitution = null): StatementIr
     {
-        $xml = '<mapper namespace="App\Example"><update id="write">' . $body . '</update></mapper>';
+        $options = $substitution === null ? '' : ' textSubstitution="' . $substitution . '"';
+        $xml = '<mapper namespace="App\Example"><update id="write"' . $options . '>' . $body . '</update></mapper>';
         return (new MappingCompiler())->validateXml($xml)->getStatement('write');
     }
 
@@ -192,6 +193,180 @@ final class StatementAnalyzerTest extends TestCase
         self::assertNotContains('oldPost', $analyzer->analyze($loop)->parameters);
     }
 
+    public function testAnIdListInTheOuterWhereDoesNotObscureUpdateTargets(): void
+    {
+        $ids = '<foreach collection="ids" item="id" separator=",">#{id}</foreach>';
+        $analyzer = new StatementAnalyzer();
+        foreach ([
+            "WHERE post_id = #{post} AND id IN ({$ids}); /* end */",
+            "<where>post_id = #{post} AND id IN ({$ids})</where>",
+            "WHERE post_id = #{post} <if test=\"filter\">AND id IN ({$ids})</if>",
+        ] as $tail) {
+            $statement = $this->statement('UPDATE comments SET "body" = #{text}'
+                . '<if test="move">, post_id = #{current}</if> ' . $tail);
+            self::assertSame(['BODY' => false, 'POST_ID' => false], $analyzer->updateTargets($statement));
+            self::assertSame([], $analyzer->analyze($statement)->predicates);
+        }
+    }
+
+    public function testTargetsBeforeAnIdListRespectTheDialect(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            UPDATE comments AS c SET c.`body` = 'WHERE' /* WHERE */
+            WHERE c.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            XML);
+        self::assertSame(['BODY' => false], (new StatementAnalyzer('mysql'))->updateTargets($statement));
+        self::assertNull((new StatementAnalyzer())->updateTargets($statement));
+    }
+
+    public function testOnlyIdentifierSubstitutionAfterTheOuterWherePreservesKnownTargets(): void
+    {
+        $analyzer = new StatementAnalyzer();
+        $prefix = 'UPDATE comments SET body = #{text} ';
+        foreach ([
+            'WHERE ${lookup} = #{id}',
+            '<where><if test="filter">${lookup} = #{id} AND ${other} = 1</if></where>',
+            '<choose><when test="filter">WHERE ${lookup} = #{id}</when><otherwise>WHERE id = 1</otherwise></choose>',
+        ] as $predicate) {
+            $statement = $this->statement($prefix . $predicate, 'identifier');
+            self::assertSame(['BODY' => false], $analyzer->updateTargets($statement));
+            self::assertSame([], $analyzer->analyze($statement)->predicates);
+            self::assertNull($analyzer->updateTargets($this->statement($prefix . $predicate, 'raw')));
+        }
+        $quoted = $this->statement(<<<'SQL'
+            UPDATE comments SET body = COALESCE(#{text}, '${lookup}') /* ${lookup} */ WHERE ${lookup} = #{id}
+            SQL, 'identifier');
+        self::assertSame(['BODY' => false], $analyzer->updateTargets($quoted));
+        $masked = $this->statement('UPDATE comments <set><if test="fields.text">body = #{text},</if></set>'
+            . ' WHERE ${lookup} = #{id}', 'identifier');
+        self::assertSame(['BODY' => 'text'], $analyzer->updateTargets($masked));
+        foreach ([
+            '${column} = #{text} WHERE id = #{id}',
+            'body = (SELECT name FROM posts WHERE ${lookup} = #{id}) WHERE id = 1',
+            'body = #{text} <if test="move">, ${column} = 1</if> WHERE ${lookup} = #{id}',
+            'body = #{text} /* WHERE */ , ${column} = 1 WHERE id = 1',
+        ] as $set) {
+            self::assertNull($analyzer->updateTargets($this->statement('UPDATE comments SET ' . $set, 'identifier')), $set);
+        }
+    }
+
+    public function testLoopDelimitersAndEmptySqlParticipateInTargetAnalysis(): void
+    {
+        $prefix = 'UPDATE comments SET body = #{text} ';
+        $loop = '<foreach collection="ids" item="k" open="WHERE id IN (" separator="," close=")" empty="%s">#{k}</foreach>';
+        $analyzer = new StatementAnalyzer();
+        foreach (['error', 'skip', 'null', 'WHERE 1 = 0'] as $empty) {
+            $predicate = sprintf($loop, $empty);
+            $statement = $this->statement($prefix . $predicate);
+            self::assertSame(['BODY' => false], $analyzer->updateTargets($statement));
+            self::assertSame([], $analyzer->analyze($statement)->predicates);
+            $nested = $prefix . ', tag = (SELECT name FROM posts ' . $predicate . ') WHERE id = 1';
+            self::assertNull($analyzer->updateTargets($this->statement($nested)));
+        }
+        foreach ([
+            sprintf($loop, ', post_id = 1 WHERE id = 2'),
+            sprintf(str_replace('open="WHERE', 'open=", post_id = 1 WHERE', $loop), 'error'),
+        ] as $tail) {
+            self::assertSame(['BODY' => false, 'POST_ID' => false], $analyzer->updateTargets($this->statement($prefix . $tail)));
+        }
+    }
+
+    public function testEachBranchCanSupplyItsOwnWhereBeforeARepeatedPredicate(): void
+    {
+        $ids = '<foreach collection="ids" item="id" separator=",">#{id}</foreach>';
+        $analyzer = new StatementAnalyzer();
+        foreach ([
+            '<if test="filter">WHERE id IN (' . $ids . ')</if>',
+            '<choose><when test="filter">WHERE id IN (' . $ids . ')</when>'
+                . '<otherwise>WHERE post_id = #{post}</otherwise></choose>',
+            '<trim prefix="WHERE">id IN (' . $ids . ')</trim>',
+        ] as $tail) {
+            $statement = $this->statement('UPDATE comments SET body = #{text} ' . $tail);
+            self::assertSame(['BODY' => false], $analyzer->updateTargets($statement));
+            self::assertSame([], $analyzer->analyze($statement)->predicates);
+        }
+        $statement = $this->statement('UPDATE comments SET body = #{text} '
+            . '<choose><when test="filter">WHERE id IN (' . $ids . ')</when>'
+            . '<otherwise>, post_id = 1 WHERE id IN (' . $ids . ')</otherwise></choose>');
+        self::assertSame(['BODY' => false, 'POST_ID' => false], $analyzer->updateTargets($statement));
+    }
+
+    public function testOnlyUpdateStatementsCanProveUpdateTargets(): void
+    {
+        $analyzer = new StatementAnalyzer();
+        foreach (['INSERT INTO comments (body) VALUES (#{text})', 'DELETE FROM comments WHERE id = #{id}'] as $sql) {
+            self::assertNull($analyzer->updateTargets($this->statement($sql)));
+        }
+    }
+
+    public function testOnlyAnUnambiguousOuterWhereCanSeparateALoopFromTheAssignments(): void
+    {
+        $loop = '<foreach collection="ids" item="id" separator=",">#{id}</foreach>';
+        foreach ([
+            "SET body = 'WHERE' /* WHERE */ "
+                . '<foreach collection="ids" item="id">, post_id = #{id}</foreach> WHERE id = 1',
+            "SET body = (SELECT name FROM posts WHERE id IN ({$loop})) WHERE id = 1",
+            "SET body = 1 <if test=\"byId\">WHERE id IN </if>{$loop}",
+            'SET body = 1 <choose><when test="byId">WHERE id IN (' . $loop . ')</when>'
+                . '<otherwise><foreach collection="ids" item="id">, post_id = #{id}</foreach></otherwise></choose>',
+            'SET body = 1 <if test="byId">, post_id = (' . $loop . ') WHERE id = 1</if>',
+            "SET body = 1 WHERE id IN ({$loop}); UPDATE comments SET post_id = 2",
+            'SET body = 1 WHERE id IN (' . str_replace('separator=","', 'separator=";"', $loop) . ')',
+        ] as $sql) {
+            $statement = $this->statement('UPDATE comments ' . $sql);
+            self::assertNull((new StatementAnalyzer())->updateTargets($statement), $sql);
+        }
+    }
+
+    public function testTheAlternativeLimitOnlyAllowsOmittingPredicatesAfterWhere(): void
+    {
+        $assignments = $conditions = '';
+        for ($i = 0; $i < 6; ++$i) {
+            $assignments .= '<if test="set' . $i . '">, f' . $i . ' = 1</if>';
+            $conditions .= '<if test="by' . $i . '"> AND f' . $i . ' = 1</if>';
+        }
+        $analyzer = new StatementAnalyzer();
+        $prefix = 'UPDATE comments SET body = #{body} ';
+        self::assertSame(['BODY' => false], $analyzer->updateTargets($this->statement($prefix . 'WHERE id = 1' . $conditions)));
+        foreach (['', 'id = 1'] as $mandatory) {
+            $where = '<if test="filter"><where>' . $mandatory . $conditions . '</where></if>';
+            self::assertSame(['BODY' => false], $analyzer->updateTargets($this->statement($prefix . $where)));
+            $nested = $prefix . ', note = (SELECT name FROM posts ' . $where . ') WHERE id = 1';
+            self::assertNull($analyzer->updateTargets($this->statement($nested)));
+        }
+        self::assertNull($analyzer->updateTargets($this->statement($prefix . $assignments . ' WHERE id = 1')));
+    }
+
+    public function testDynamicPredicatesDoNotUseUpTheBudgetForAssignmentVariants(): void
+    {
+        $sql = 'UPDATE comments SET body = #{body} ';
+        for ($i = 0; $i < 5; ++$i) {
+            $sql .= '<if test="set' . $i . '">, f' . $i . ' = 1</if>';
+        }
+        $list = 'id IN (<foreach collection="ids" item="id" separator=",">#{id}</foreach>)';
+        $open = '<foreach collection="ids" item="id" open="WHERE id IN (" separator="," close=")">#{id}</foreach>';
+        $choice = '<choose><when test="filter">' . $open . '</when><otherwise>WHERE ${lookup} = #{id}</otherwise></choose>';
+        $analyzer = new StatementAnalyzer();
+        foreach ([
+            '<where>' . $list . '</where>',
+            '<where><if test="filter">' . $list . '</if></where>',
+            '<if test="filter">WHERE ${lookup} = #{id}</if>',
+            $open,
+            $choice,
+        ] as $predicate) {
+            $statement = $this->statement($sql . ' ' . $predicate, 'identifier');
+            self::assertEquals(
+                ['BODY' => false, 'F0' => false, 'F1' => false, 'F2' => false, 'F3' => false, 'F4' => false],
+                $analyzer->updateTargets($statement),
+                $predicate,
+            );
+        }
+        $extra = str_replace('<otherwise>WHERE', '<otherwise>, post_id = 1 WHERE', $choice);
+        self::assertNull($analyzer->updateTargets($this->statement($sql . ' ' . $extra, 'identifier')));
+        $subquery = $sql . ', note = (SELECT name FROM posts <where>' . $list . '</where>) WHERE id = 1';
+        self::assertNull($analyzer->updateTargets($this->statement($subquery)));
+    }
+
     public function testFlatFieldMaskNeedsNoEnumerationOfSubsets(): void
     {
         $fields = '';
@@ -205,6 +380,100 @@ final class StatementAnalyzerTest extends TestCase
         self::assertSame('value', $result->assignments['F63']);
         self::assertFalse($result->writesAny(['post_id']));
         self::assertSame(['ID' => ['id']], $result->predicates);
+    }
+
+    public function testEachConditionalAssignmentResolvesAgainstTheOuterUpdate(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            WITH ids AS (SELECT id FROM history WHERE post_id = #{other})
+            UPDATE app.comments AS c
+            <set>
+                <if test="fields.text">c.body = #{body},</if>
+                <if test="fields.move">c.post_id = #{current},</if>
+            </set>
+            WHERE c.post_id = #{old} AND c.id IN (SELECT id FROM ids)
+            XML);
+        $analyzer = new StatementAnalyzer('mysql');
+        $result = $analyzer->analyze($statement);
+        self::assertSame('app.comments', $result->table);
+        self::assertSame(['BODY' => 'body', 'POST_ID' => 'current'], $result->assignments);
+        self::assertSame(['BODY' => 'text', 'POST_ID' => 'move'], $result->assignmentGuards);
+        self::assertSame($result->assignmentGuards, $analyzer->updateTargets($statement));
+        self::assertSame(['POST_ID' => ['old']], $result->predicates);
+    }
+
+    public function testProvingTargetsDoesNotMakeAnOptionalPredicateACollectionKey(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            UPDATE comments <set><if test="fields.text">body = #{body},</if></set>
+            <where><if test="byPost">post_id = #{post}</if></where>; /* end */
+            XML);
+        $analyzer = new StatementAnalyzer();
+        self::assertSame(['BODY' => 'text'], $analyzer->updateTargets($statement));
+        self::assertSame([], $analyzer->analyze($statement)->predicates);
+    }
+
+    public function testTwoFieldsWritingOneColumnCannotProveASingleGuardOrSource(): void
+    {
+        $clear = '<if test="fields.clear">c.post_id = NULL,</if>';
+        $move = '<if test="fields.move">c.post_id = #{current},</if>';
+        $analyzer = new StatementAnalyzer('mysql');
+        foreach ([$clear . $move, $move . $clear] as $parts) {
+            $statement = $this->statement('UPDATE comments AS c <set>' . $parts . '</set> WHERE c.id = #{id}');
+            $facts = $analyzer->analyze($statement);
+            self::assertSame(['POST_ID' => false], $facts->assignments);
+            self::assertSame(['POST_ID' => false], $facts->assignmentGuards);
+            self::assertSame(['POST_ID' => false], $analyzer->updateTargets($statement));
+        }
+    }
+
+    public function testAFieldMaskDoesNotRequireEnumeratingLargeOrRepeatedPredicates(): void
+    {
+        $fields = $conditions = '';
+        for ($i = 0; $i < 64; ++$i) {
+            $fields .= '<if test="fields.f' . $i . '">f' . $i . ' = #{value},</if>';
+            $conditions .= '<if test="by' . $i . '"> AND f' . $i . ' = #{old}</if>';
+        }
+        $loop = 'id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>';
+        foreach ([
+            '<where>' . $conditions . '</where>;',
+            '<where>id = #{id}' . $conditions . '; /* end */</where>',
+            '<where>' . $loop . '</where>;',
+            '<where>' . $loop . ';</where>',
+            '<where>' . $loop . '</where> AND post_id = #{post}',
+            'WHERE ' . $loop . ';',
+        ] as $tail) {
+            $statement = $this->statement('UPDATE comments <set>' . $fields . '</set> ' . $tail);
+            $targets = (new StatementAnalyzer())->updateTargets($statement);
+            self::assertNotNull($targets);
+            self::assertCount(64, $targets);
+            self::assertSame('f63', $targets['F63']);
+        }
+    }
+
+    public static function unsafeTails(): iterable
+    {
+        yield 'extra assignment before where' => [', post_id = #{current} <where>id = #{id}</where>;'];
+        yield 'extra assignment if where disappears' => ['<where><if test="byId">id = #{id}</if></where>, post_id = #{current}'];
+        yield 'second statement' => ['<where>id = #{id}</where>; UPDATE comments SET post_id = #{current}'];
+        yield 'second statement in branch' => ['<where>id = #{id}<if test="move">; UPDATE comments SET post_id = #{current}</if></where>'];
+        yield 'executable comment' => ['<where>id = #{id}</where> /*! LIMIT 1 */'];
+        $loop = '<foreach collection="ids" item="id" separator=",">#{id}</foreach>';
+        yield 'extra target before loop' => [', post_id = #{current} <where>id IN (' . $loop . ')</where>;'];
+        yield 'second statement after loop' => ['<where>id IN (' . $loop . '); UPDATE comments SET post_id = #{current}</where>'];
+        yield 'statement boundary before loop' => [
+            '<where>id = #{id}; UPDATE comments SET post_id = #{current} WHERE id IN (' . $loop . ')</where>',
+        ];
+        yield 'statement boundary inside loop' => [
+            '<where>id IN (' . str_replace('separator=","', 'separator=";"', $loop) . ')</where>',
+        ];
+    }
+
+    /** @dataProvider unsafeTails */
+    public function testTheWholeTailMustAgreeWithTheMaskedTargets(string $tail): void
+    {
+        $statement = $this->statement('UPDATE comments <set><if test="fields.text">body = #{body},</if></set> ' . $tail);
+        self::assertNull((new StatementAnalyzer('mysql'))->updateTargets($statement));
     }
 
     public static function unknownWrites(): iterable

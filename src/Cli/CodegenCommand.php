@@ -44,7 +44,7 @@ final class CodegenCommand extends MappingCommand
         if ($result->changes !== null) {
             if ($options->list) {
                 foreach ($result->changes as $path => $action) {
-                    $output->writeln("{$action} {$path}", OutputInterface::OUTPUT_RAW);
+                    $this->writeLine($output, "{$action} {$path}");
                 }
             }
             $counts = array_count_values($result->changes);
@@ -54,12 +54,12 @@ final class CodegenCommand extends MappingCommand
             ));
         } else {
             foreach ($result->listedPaths as $path) {
-                $output->writeln($path, OutputInterface::OUTPUT_RAW);
+                $this->writeLine($output, $path);
             }
         }
 
         $verb = $result->dryRun ? 'Would generate' : 'Generated';
-        $output->writeln("{$verb} {$result->totalFiles} files into {$result->outDir}", OutputInterface::OUTPUT_RAW);
+        $this->writeLine($output, "{$verb} {$result->totalFiles} files into {$result->outDir}");
 
         return Command::SUCCESS;
     }

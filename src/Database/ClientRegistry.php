@@ -23,11 +23,7 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrationInter
     private readonly HttpClientFactory $httpFactory;
 
     public function __construct(
-        /**
-         * Shared HTTP transport for all HTTP clients.
-         * Accepts either HttpTransportInterface or legacy object client with post().
-         */
-        ?object $sharedHttp = null,
+        ?HttpTransportInterface $sharedHttp = null,
         ?callable $dnsResolver = null
     )
     {

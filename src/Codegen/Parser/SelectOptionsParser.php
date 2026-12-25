@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
@@ -161,10 +162,9 @@ final class SelectOptionsParser
         }
         $applyGlobalFilter = $this->readOptionalBoolAttribute($node, 'applyGlobalFilter') ?? true;
         $filters = $params = [];
-        foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
-            if ($clause !== null) {
-                $filter = SqlTextProcessor::parse($clause, dialect: $this->dialect);
-                $filters[] = SqlFragments::normalizeTemplate($filter->getSql(), $this->dialect?->lexerMode());
+        foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $filter) {
+            if ($filter !== null) {
+                $filters[] = $filter->getSql();
                 array_push($params, ...$filter->getParams());
             }
         }
@@ -203,10 +203,15 @@ final class SelectOptionsParser
         };
     }
 
-    public static function globalFilter(string $clause, string $context, ?SqlDialect $syntax = null): string
+    public static function globalFilter(string $clause, string $context, ?SqlDialect $syntax = null): SqlTextNode
     {
         if ($syntax === null && SqlLexer::nestedCommentOffset($clause) !== null) {
             throw SqlTextProcessor::nestedCommentError();
+        }
+        if (($syntax === null || $syntax->lexerMode() === 'mysql') && SqlLexer::hasExecutableComment($clause)) {
+            throw new MappingException(
+                "Cannot apply globalFilter with ambiguous mysql SQL in {$context}. Move executable comments into ordinary SQL."
+            );
         }
         SqlTextProcessor::assertNoDriverParameters($clause, $syntax, context: "globalFilter in {$context}");
         if (SqlLexicalRules::hasVariableSpans($clause) || SqlLexicalRules::mayNest($clause)) {
@@ -214,11 +219,13 @@ final class SelectOptionsParser
             foreach ($modes as $dialect) {
                 self::validateFilter(trim(SqlFragments::stripLineComments($clause, $dialect)), $context, $dialect);
             }
-            return trim($clause);
+            $trimmed = trim($clause);
+        } else {
+            $trimmed = trim(SqlFragments::stripLineComments($clause));
+            self::validateFilter($trimmed, $context);
         }
-        $trimmed = trim(SqlFragments::stripLineComments($clause));
-        self::validateFilter($trimmed, $context);
-        return $trimmed;
+        $filter = SqlTextProcessor::parse($trimmed, dialect: $syntax);
+        return new SqlTextNode(SqlFragments::normalizeTemplate($filter->getSql(), $syntax?->lexerMode()), $filter->getParams());
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */

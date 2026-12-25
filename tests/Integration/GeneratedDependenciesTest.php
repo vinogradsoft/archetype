@@ -71,7 +71,7 @@ final class GeneratedDependenciesTest extends TestCase
         $this->assertRuntimeDependencies($graph, [
             QueryInterpolation::class => 'embedQuery',
             SqlClauses::class => 'appendLockClause',
-            SqlIdentifiers::class => 'identifier',
+            SqlIdentifiers::class => 'textList',
             SqlLexer::class => 'scan',
             SqlParameters::class => 'replaceParamKeys',
         ]);

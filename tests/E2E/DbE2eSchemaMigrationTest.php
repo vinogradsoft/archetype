@@ -8,6 +8,7 @@ use Archetype\Schema\SchemaExporter;
 use Archetype\Tool\SchemaMigration;
 use Archetype\Tool\SchemaMigrationExecutor;
 use Archetype\Tool\SchemaMigrationHistory;
+use Archetype\Tool\SchemaMigrationLog;
 use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
@@ -197,6 +198,123 @@ final class DbE2eSchemaMigrationTest extends TestCase
         }
     }
 
+    public function testLegacySuccessCanBeReversedWithoutLosingTheOriginalHistory(): void
+    {
+        $client = $this->client('pg');
+        $schema = 'archetype_history_' . bin2hex(random_bytes(6));
+        $client->update("CREATE SCHEMA {$schema}");
+        try {
+            $client->update("SET search_path TO {$schema}");
+            $client->update('CREATE TABLE schema_migrations (
+                migration_id text, direction text, statements_count int, applied_at timestamp,
+                PRIMARY KEY (migration_id, direction)
+            )');
+            $create = ['CREATE TABLE target (id int)'];
+            $drop = ['DROP TABLE target'];
+            $up = new SchemaMigration(new SchemaOptions('apply'), 'pgsql', $create, $drop);
+            $down = new SchemaMigration(new SchemaOptions('apply', rollback: true), 'pgsql', $drop, $create);
+            $client->update($create[0]);
+            $client->insert("INSERT INTO schema_migrations VALUES (:id, 'up', 1, CURRENT_TIMESTAMP)", ['id' => $up->id]);
+            $executor = new SchemaMigrationExecutor($client);
+            self::assertNull($executor->execute($up));
+            self::assertSame('success', $executor->execute($down)['status']);
+            $rows = $client->select('SELECT direction, status, success_id, reverses_id FROM schema_migrations ORDER BY direction');
+            self::assertSame(['down', 'up'], array_column($rows, 'direction'));
+            self::assertSame(['success', 'success'], array_column($rows, 'status'));
+            self::assertSame($up->id, $rows[0]['reverses_id']);
+            self::assertNull($rows[1]['success_id']);
+            self::assertNull($executor->execute($down));
+            self::assertSame('success', $executor->execute($up)['status']);
+            self::assertSame([], $client->select('SELECT id FROM target'));
+            self::assertNull($executor->execute($up));
+        } finally {
+            $client->update("DROP SCHEMA {$schema} CASCADE");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testFailedForcedRollbackDoesNotEraseTheLastSuccessfulRollback(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $table = 'archetype_last_success_' . bin2hex(random_bytes(6));
+        $create = ["CREATE TABLE {$table} (id int)"];
+        $drop = ["DROP TABLE {$table}"];
+        $up = new SchemaMigration(new SchemaOptions('apply'), $driver, $create, $drop);
+        $down = new SchemaMigration(new SchemaOptions('apply', rollback: true), $driver, $drop, $create);
+        $forced = new SchemaMigration(new SchemaOptions('apply', rollback: true, force: true), $driver, $drop, $create);
+        $executor = new SchemaMigrationExecutor($client);
+        try {
+            $executor->execute($up);
+            $executor->execute($down);
+            $this->expectFailure($client, $forced);
+            self::assertSame('success', $executor->execute($up)['status'] ?? null);
+            self::assertSame([], $client->select("SELECT id FROM {$table}"));
+            self::assertNull($executor->execute($up));
+            self::assertSame('success', $executor->execute($down)['status']);
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$table}");
+            $client->delete('DELETE FROM schema_migrations WHERE migration_id IN (:a, :b)', ['a' => $up->id, 'b' => $down->id]);
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testStaleSuccessCannotBeClaimedAfterAnotherApply(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $other = $this->client($db);
+        $table = 'archetype_claim_' . bin2hex(random_bytes(6));
+        $create = ["CREATE TABLE {$table} (id int)"];
+        $drop = ["DROP TABLE {$table}"];
+        $up = new SchemaMigration(new SchemaOptions('apply'), $driver, $create, $drop);
+        $down = new SchemaMigration(new SchemaOptions('apply', rollback: true), $driver, $drop, $create);
+        $executor = new SchemaMigrationExecutor($client);
+        try {
+            $executor->execute($up);
+            $executor->execute($down);
+            $pending = SchemaMigrationLog::prepare($other, $up);
+            self::assertNotNull($pending);
+            self::assertSame('success', $executor->execute($up)['status']);
+            try {
+                $pending->start(false);
+                self::fail('A second writer must observe the new success before it can run DDL.');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('history changed', $error->getMessage());
+            }
+            self::assertNull($executor->execute($up));
+            self::assertSame([], $other->select("SELECT id FROM {$table}"));
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$table}");
+            $client->delete('DELETE FROM schema_migrations WHERE migration_id IN (:a, :b)', ['a' => $up->id, 'b' => $down->id]);
+        }
+    }
+
+    public function testMySqlForcedRestartCannotClaimANewerRunningAttempt(): void
+    {
+        $client = $this->client('mysql');
+        $table = 'archetype_restart_' . bin2hex(random_bytes(6));
+        $forced = new SchemaMigration(new SchemaOptions('apply', force: true), 'mysql', [
+            "CREATE TABLE IF NOT EXISTS {$table} (id int)",
+        ]);
+        try {
+            SchemaMigrationLog::prepare($client, $forced)->start(false);
+            $stale = SchemaMigrationLog::prepare($this->client('mysql'), $forced);
+            // Another worker completes the interrupted run, then starts a new one.
+            (new SchemaMigrationExecutor($client))->execute($forced);
+            $latest = SchemaMigrationLog::prepare($client, $forced);
+            $latest->start(false);
+            try {
+                $stale->start(false);
+                self::fail('Zero changed rows cannot confirm a restart after an intervening success.');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('history changed', $error->getMessage());
+            }
+            $latest->finish('failed', 'stopped before DDL');
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$table}");
+            $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $forced->id]);
+        }
+    }
+
     public function testPostgresHistoryBootstrapPreservesTheExportedSnapshot(): void
     {
         $client = $this->client('pg');
@@ -210,7 +328,7 @@ final class DbE2eSchemaMigrationTest extends TestCase
             $columns = $snapshot['tables']['schema_migrations']['columns'];
             self::assertSame([
                 'id', 'migration_id', 'direction', 'checksum', 'status', 'statements_count',
-                'started_at', 'finished_at', 'error', 'actor', 'applied_at',
+                'started_at', 'finished_at', 'error', 'actor', 'success_id', 'reverses_id', 'applied_at',
             ], array_keys($columns));
             self::assertSame('now()', $columns['applied_at']['default']);
         } finally {

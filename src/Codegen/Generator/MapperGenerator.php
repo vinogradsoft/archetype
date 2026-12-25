@@ -13,6 +13,7 @@ use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
 use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
+use Archetype\Codegen\Generator\Renderer\WriteStateRenderer;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledSelect;
 
@@ -60,6 +61,10 @@ final class MapperGenerator
             }
         }
         $registrations = implode('', $lookups);
+        foreach ($mapping->writes->updateFields as $className => $fields) {
+            $mask = WriteStateRenderer::renderFieldMask($fields);
+            $registrations .= "\n        \$this->snapshotStore->registerUpdateFields(\\{$className}::class, {$mask});";
+        }
         foreach (array_keys($cache->entities) as $name) {
             $type = var_export($name, true);
             $registrations .= "\n        \$context->registerEntityCache({$type}, \$this, \$this->l2EntityCacheEvict(...));";

@@ -3,14 +3,133 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Analysis\SqlTree;
+use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Codegen\Parser\SqlFragmentCatalog;
+use Archetype\Codegen\Parser\SqlNodeBuilder;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\ProjectRoot;
 
 final class CodegenSqlIncludeTest extends TestCase
 {
+    /** @dataProvider fragmentUses */
+    public function testSharedDefinitionsAreReadOnceEvenWhenUnused(bool $used): void
+    {
+        $root = MapperXmlDocument::root(<<<'XML'
+            <mapper namespace="Orders">
+              <sql id="both"><include refid="left"/><include refid="right"/></sql>
+              <sql id="left"><include refid="pair"/></sql>
+              <sql id="right"><include refid="pair"/></sql>
+              <sql id="pair"><include refid="0"/><include refid="0"/></sql>
+              <sql id="0"><if test="flag"> + #{value}</if></sql>
+              <select id="sum">SELECT 1<include refid="both"/></select>
+            </mapper>
+            XML);
+        $root->ownerDocument->registerNodeClass(\DOMElement::class, CountingFragmentElement::class);
+        $children = MapperXmlDocument::elements($root);
+        $builder = new SqlNodeBuilder(new SqlFragmentCatalog($children));
+        CountingFragmentElement::$reads = [];
+        if ($used) {
+            $nodes = $builder->buildSqlNodes(end($children));
+            self::assertCount(5, $nodes);
+        }
+        $builder->validateUnusedFragments();
+        self::assertSame($used ? 7 : 6, CountingFragmentElement::$reads['refid']);
+        self::assertSame(1, CountingFragmentElement::$reads['test']);
+    }
+
+    public static function fragmentUses(): iterable
+    {
+        yield 'active' => [true];
+        yield 'unused' => [false];
+    }
+
+    /** @dataProvider fragmentUses */
+    public function testRepeatedConditionalLoopsAreParsedOnceAndGetSeparateScopes(bool $used): void
+    {
+        $root = MapperXmlDocument::root(<<<'XML'
+            <mapper namespace="Orders">
+              <sql id="both"><if test="flag"><include refid="arm"/><include refid="arm"/></if></sql>
+              <sql id="arm">
+                <choose>
+                  <when test="flag"><trim prefix="(" suffix=")"><include refid="loop"/></trim></when>
+                  <otherwise><include refid="loop"/></otherwise>
+                </choose>
+              </sql>
+              <sql id="loop"><foreach collection="groups" item="ids"><foreach collection="ids" item="id">#{id}</foreach></foreach></sql>
+              <select id="read">SELECT 1<include refid="both"/><include refid="both"/></select>
+            </mapper>
+            XML);
+        $root->ownerDocument->registerNodeClass(\DOMElement::class, CountingFragmentElement::class);
+        $children = MapperXmlDocument::elements($root);
+        $builder = new SqlNodeBuilder(new SqlFragmentCatalog($children));
+        CountingFragmentElement::$reads = [];
+        if (!$used) {
+            $builder->validateUnusedFragments();
+            self::assertSame(4, CountingFragmentElement::$reads['refid']);
+        }
+        $scopes = [];
+        foreach (SqlTree::nodes($builder->buildSqlNodes(end($children))) as $node) {
+            if ($node instanceof SqlForeachNode) {
+                $scopes[] = $node->scope;
+            }
+        }
+        sort($scopes);
+        self::assertSame(range(1, 16), $scopes);
+        $builder->validateUnusedFragments();
+        self::assertSame(2, CountingFragmentElement::$reads['collection']);
+        self::assertSame(2, CountingFragmentElement::$reads['test']);
+        self::assertSame(6, CountingFragmentElement::$reads['refid']);
+    }
+
+    /** @dataProvider fragmentUses */
+    public function testCycleThroughAConditionalKeepsTheActivePathAndClosingEdge(bool $used): void
+    {
+        $select = $used ? '<select id="read" resultType="array">SELECT 1 <include refid="root"/></select>' : '';
+        try {
+            (new MappingCompiler())->compileXml(<<<XML
+                <mapper namespace="Orders">
+                  <sql id="root"><include refid="leaf"/><include refid="outer"/></sql>
+                  <sql id="leaf"> + 1</sql>
+                  <sql id="outer"><include refid="leaf"/><include refid="0"/></sql>
+                  <sql id="0"><if test="flag">
+                    <include refid="outer"/>
+                  </if></sql>
+                  {$select}
+                </mapper>
+                XML);
+            self::fail('Expected a circular reference');
+        } catch (MappingException $error) {
+            self::assertStringContainsString('Circular <include> reference: root -> outer -> 0 -> outer', $error->getMessage());
+            self::assertSame('0', $error->fragmentId);
+            self::assertSame($used ? 'read' : null, $error->statementId);
+            self::assertSame(6, $error->xmlLine);
+            self::assertSame(1, $error->lineOffset);
+        }
+    }
+
+    public function testTheSameDefinitionCanBeQuotedThenBoundThenInvalidAtAnInstruction(): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="Orders">
+              <sql id="value">#{id}</sql>
+              <sql id="alias"><include refid="value"/></sql>
+              <select id="read" resultType="array">SELECT '<include refid="alias"/>' AS literal, <include refid="alias"/> AS number</select>
+            </mapper>
+            XML;
+        $compiler = new MappingCompiler();
+        $variant = $compiler->compileXml($xml)->statement('read')->sql->primary;
+        self::assertSame("SELECT '#{id}' AS literal, :id AS number", $variant->sql);
+        self::assertSame(['id' => 'id'], $variant->bindings);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('boundary');
+        $compiler->compileXml(str_replace(' AS number', '<if test="flag">suffix</if> AS number', $xml));
+    }
+
     public function testUnusedNumericFragmentKeepsItsIdentifierInErrors(): void
     {
         try {
@@ -202,5 +321,17 @@ XML;
     private function normalizeSql(string $sql): string
     {
         return trim(preg_replace('/\\s+/', ' ', $sql) ?? $sql);
+    }
+}
+
+/** Count reads of the actual DOM instead of timing the parser or adding production counters. */
+final class CountingFragmentElement extends \DOMElement
+{
+    public static array $reads = [];
+
+    public function getAttribute(string $qualifiedName): string
+    {
+        self::$reads[$qualifiedName] = (self::$reads[$qualifiedName] ?? 0) + 1;
+        return parent::getAttribute($qualifiedName);
     }
 }

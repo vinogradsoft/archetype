@@ -7,6 +7,8 @@ namespace Archetype\Codegen\Planning;
 enum SnapshotAction
 {
     case NONE;
+    /** The statement owns invalidation. A bulk caller must not synthesize a snapshot. */
+    case UNCONFIRMED;
     case REPLACE;
     case MERGE;
     /** Discard only the snapshot. */

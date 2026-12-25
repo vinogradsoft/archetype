@@ -5,6 +5,7 @@ namespace Archetype\Schema;
 
 use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlScan;
 
 /**
@@ -13,21 +14,21 @@ use Archetype\Sql\SqlScan;
  * @phpstan-import-type IndexDefinition from SchemaSnapshot
  * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
  * @phpstan-import-type TableDefinition from SchemaSnapshot
- * @phpstan-type DirectionRisk array{
- *   overall:string,
- *   summary:array{safe:int,recheck:int,manual:int},
- *   steps:list<array{index:int,direction:string,level:string,reason:string,statement:string}>
- * }
- * @phpstan-type SqlDiff array{
- *   driver:'pgsql'|'mysql',
- *   schema:string,
+ * @phpstan-import-type Compatibility from SchemaCompatibilityChecker
+ * @phpstan-import-type Statement from SchemaOperation
+ * @phpstan-import-type DirectionRisk from SchemaOperation
+ * @phpstan-type Direction array{
  *   statements:list<string>,
- *   rollback:list<string>,
+ *   affectedTables:list<string>,
+ *   compatibility:Compatibility,
  *   manual:list<array<string,mixed>>,
- *   rollbackPolicy:array{mode:'auto'|'manual-only',reasons:list<string>},
- *   risk:array{up:DirectionRisk,down:DirectionRisk},
+ *   risk:DirectionRisk,
  *   idempotent:bool,
  *   idempotencyWarnings:list<string>
+ * }
+ * @phpstan-type RollbackPolicy array{mode:'auto'|'manual-only',reasons:list<string>}
+ * @phpstan-type SqlDiff array{
+ *   driver:'pgsql'|'mysql',schema:string,up:Direction,down:Direction,rollbackPolicy:RollbackPolicy
  * }
  */
 final class SchemaSqlGenerator
@@ -43,58 +44,19 @@ final class SchemaSqlGenerator
         ?string $driver = null,
         ?string $schema = null,
     ): array {
-        return $this->generateWithChanges($from, $to, $driver, $schema)[0];
-    }
-
-    /**
-     * @internal Reuse the structural comparison when apply also needs a compatibility report.
-     * @param Snapshot $from
-     * @param Snapshot $to
-     * @return array{SqlDiff, array<string, TableChanges>}
-     */
-    public function generateWithChanges(
-        array $from,
-        array $to,
-        ?string $driver = null,
-        ?string $schema = null,
-    ): array {
         $driver = $this->resolveDriver(SchemaSnapshot::declaredDrivers($from, $to, $driver));
         if ($schema === null || $schema === '') {
             $schema = ($to['schema'] ?? '') !== '' ? $to['schema'] : ($from['schema'] ?? '');
         }
         $changes = TableChanges::between($driver, $from['tables'], $to['tables']);
-        $statements = $this->generateStatements($driver, $changes);
-        $rollback = $this->generateStatements($driver, array_map(static fn(TableChanges $table) => $table->reversed(), $changes));
-        $manual = $this->buildManualZones($changes);
-        $rollbackPolicy = $this->buildRollbackPolicy($statements, $rollback, $manual);
-        $sql = [
+        $up = $this->direction($driver, $changes);
+        $down = $this->direction($driver, array_map(static fn(TableChanges $table) => $table->reversed(), $changes));
+        return [
             'driver' => $driver,
             'schema' => $schema,
-            'statements' => $statements,
-            'rollback' => $rollback,
-            'manual' => $manual,
-            'rollbackPolicy' => $rollbackPolicy,
-            ...$this->assessStatements($statements, $rollback),
-        ];
-        return [$sql, $changes];
-    }
-
-    /**
-     * @internal Recompute the same assessment when validating a saved migration.
-     * @param list<string> $up
-     * @param list<string> $down
-     * @return array{risk:array{up:DirectionRisk,down:DirectionRisk},idempotent:bool,idempotencyWarnings:list<string>}
-     */
-    public function assessStatements(array $up, array $down): array
-    {
-        $idempotency = $this->analyzeIdempotency($up);
-        return [
-            'risk' => [
-                'up' => $this->classifySqlRiskDirection($up, 'up'),
-                'down' => $this->classifySqlRiskDirection($down, 'down'),
-            ],
-            'idempotent' => $idempotency['idempotent'],
-            'idempotencyWarnings' => $idempotency['warnings'],
+            'up' => $up,
+            'down' => $down,
+            'rollbackPolicy' => self::rollbackPolicy($up, $down),
         ];
     }
 
@@ -119,44 +81,55 @@ final class SchemaSqlGenerator
 
     /**
      * @param array<string, TableChanges> $changes
-     * @return list<string>
+     * @return Direction
      */
-    private function generateStatements(string $driver, array $changes): array
+    private function direction(string $driver, array $changes): array
     {
+        $details = (new SchemaDiffer())->details($changes);
+        $affected = array_fill_keys(array_column($details, 'table'), true);
         $dropForeignKeys = $dropTables = $dropIndexes = [];
         $createTables = $alterTables = $createIndexes = $addForeignKeys = [];
 
         foreach ($changes as $table => $change) {
             if ($change->to === null) {
-                $dropTables[] = $this->dropTableSql($driver, $table);
+                $dropTables[] = [SchemaOperation::DropTable, $this->dropTableSql($driver, $table)];
             } elseif ($change->from === null) {
-                $createTables[] = $this->createTableSql($driver, $table, $change->to);
-            } else {
+                $createTables[] = [SchemaOperation::CreateTable, $this->createTableSql($driver, $table, $change->to)];
+            } elseif (isset($affected[$table])) {
                 $this->alterTableSql($driver, $table, $change, $alterTables);
             }
 
             foreach ($change->indexes as $name => [$old, $new]) {
                 if ($old !== null && $change->to !== null) {
-                    $dropIndexes[] = $this->dropIndexSql($driver, $table, $name);
+                    $dropIndexes[] = [SchemaOperation::DropIndex, $this->dropIndexSql($driver, $table, $name)];
                 }
                 if ($new !== null) {
-                    $createIndexes[] = $this->createIndexSql($driver, $table, $name, $new);
+                    $createIndexes[] = [SchemaOperation::CreateIndex, $this->createIndexSql($driver, $table, $name, $new)];
                 }
             }
             foreach ($change->foreignKeyOperations($changes) as $name => [$old, $new]) {
+                // A temporarily rebuilt constraint is absent from the structural diff.
+                $affected[$table] = true;
                 if ($old !== null) {
-                    $dropForeignKeys[] = $this->dropFkSql($driver, $table, $name, $change->to === null);
+                    $dropForeignKeys[] = [SchemaOperation::DropForeignKey, $this->dropFkSql($driver, $table, $name, $change->to === null)];
                 }
                 if ($new !== null) {
-                    $addForeignKeys[] = $this->addFkSql($driver, $table, $name, $new);
+                    $addForeignKeys[] = [SchemaOperation::AddForeignKey, $this->addFkSql($driver, $table, $name, $new)];
                 }
             }
         }
 
         // Both sides of every reference must exist and have their final keys.
-        return [
+        $statements = [
             ...$dropForeignKeys, ...$dropTables, ...$dropIndexes,
             ...$createTables, ...$alterTables, ...$createIndexes, ...$addForeignKeys,
+        ];
+        ksort($affected, SORT_STRING);
+        return [
+            ...SchemaOperation::assess($driver, $statements),
+            'affectedTables' => array_keys($affected),
+            'compatibility' => (new SchemaCompatibilityChecker())->analyze($details),
+            'manual' => $this->buildManualZones($changes),
         ];
     }
 
@@ -181,82 +154,71 @@ final class SchemaSqlGenerator
         return 'DROP TABLE IF EXISTS ' . $this->quoteIdent($driver, $table);
     }
 
-    /** @param list<string> $statements */
+    /** @param list<Statement> $statements */
     private function alterTableSql(string $driver, string $table, TableChanges $change, array &$statements): void
     {
-        // Add any replacement columns first. MySQL drops the primary key
-        // implicitly if its last column disappears before the switch.
+        // MySQL drops a primary key implicitly if its last column disappears before the switch.
+        $alter = 'ALTER TABLE ' . $this->quoteIdent($driver, $table);
         foreach ($change->addedColumns as $name) {
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $change->to['columns'][$name]);
+            $column = $this->columnDefinition($driver, $name, $change->to['columns'][$name]);
+            $statements[] = [SchemaOperation::AddColumn, $alter . ' ADD COLUMN ' . $column];
         }
-
-        $this->diffPrimaryKeySql($driver, $table, $change, $statements);
+        $this->diffPrimaryKeySql($driver, $table, $alter, $change, $statements);
 
         foreach ($change->droppedColumns as $name) {
-            if ($driver === 'pgsql') {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP COLUMN IF EXISTS ' . $this->quoteIdent($driver, $name);
-            } else {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP COLUMN ' . $this->quoteIdent($driver, $name);
-            }
+            $guard = $driver === 'pgsql' ? ' IF EXISTS' : '';
+            $statements[] = [SchemaOperation::DropColumn, "{$alter} DROP COLUMN{$guard} " . $this->quoteIdent($driver, $name)];
         }
 
         foreach ($change->alteredColumns as $name => $changes) {
             $to = $change->to['columns'][$name];
             if ($driver === 'mysql') {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' MODIFY COLUMN ' . $this->columnDefinition($driver, $name, $to);
+                $column = $this->columnDefinition($driver, $name, $to);
+                $statements[] = [SchemaOperation::ModifyColumn, $alter . ' MODIFY COLUMN ' . $column];
                 continue;
             }
 
+            $column = $alter . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name);
             if (isset($changes['type'])) {
-                $type = trim($to['type']);
-                if ($type === '') {
-                    throw new \RuntimeException("Invalid column type for '{$name}': empty value");
-                }
-                $this->assertSafeColumnTypeFragment($driver, $type, "column type '{$name}'");
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
-                    . ' TYPE ' . $type;
+                $statements[] = [SchemaOperation::ChangeType, $column . ' TYPE ' . $this->columnType($driver, $name, $to['type'])];
             }
             if (isset($changes['nullable'])) {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
-                    . ($to['nullable'] ? ' DROP NOT NULL' : ' SET NOT NULL');
+                $statements[] = $to['nullable']
+                    ? [SchemaOperation::DropNotNull, $column . ' DROP NOT NULL']
+                    : [SchemaOperation::SetNotNull, $column . ' SET NOT NULL'];
             }
             if (isset($changes['default'])) {
-                if (($to['default'] ?? null) === null) {
-                    $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                        . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name) . ' DROP DEFAULT';
-                } else {
-                    $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                        . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
-                        . ' SET DEFAULT ' . $this->formatDefault($driver, $to['default']);
-                }
+                $statements[] = isset($to['default'])
+                    ? [SchemaOperation::SetDefault, $column . ' SET DEFAULT ' . $this->formatDefault($driver, $to['default'], $to['type'])]
+                    : [SchemaOperation::DropDefault, $column . ' DROP DEFAULT'];
             }
         }
     }
 
-    /** @param list<string> $statements */
-    private function diffPrimaryKeySql(string $driver, string $table, TableChanges $change, array &$statements): void
-    {
+    /** @param list<Statement> $statements */
+    private function diffPrimaryKeySql(
+        string $driver, string $table, string $alter, TableChanges $change, array &$statements,
+    ): void {
         $from = $change->from['primaryKey'] ?? [];
         $to = $change->to['primaryKey'] ?? [];
         if ($from === $to) {
             return;
         }
 
-        $alter = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ';
+        $operation = SchemaOperation::AddPrimaryKey;
         if ($from !== []) {
             if ($driver === 'pgsql') {
-                $statements[] = $alter . 'DROP CONSTRAINT IF EXISTS ' . $this->quoteIdent($driver, $table . '_pkey');
+                $constraint = $this->quoteIdent($driver, $table . '_pkey');
+                $statements[] = [SchemaOperation::DropPrimaryKey, "{$alter} DROP CONSTRAINT IF EXISTS {$constraint}"];
             } elseif ($to === []) {
-                $statements[] = $alter . 'DROP PRIMARY KEY';
+                $statements[] = [SchemaOperation::DropPrimaryKey, $alter . ' DROP PRIMARY KEY'];
             } else {
-                $alter .= 'DROP PRIMARY KEY, ';
+                $operation = SchemaOperation::ReplacePrimaryKey;
+                $alter .= ' DROP PRIMARY KEY,';
             }
         }
         if ($to !== []) {
-            $statements[] = $alter . 'ADD PRIMARY KEY (' . $this->joinColumns($driver, $to) . ')';
+            $statements[] = [$operation, $alter . ' ADD PRIMARY KEY (' . $this->joinColumns($driver, $to) . ')'];
         }
     }
 
@@ -309,20 +271,26 @@ final class SchemaSqlGenerator
         return 'DROP INDEX IF EXISTS ' . $this->quoteIdent($driver, $name);
     }
 
-    /** @param ColumnDefinition $col */
-    private function columnDefinition(string $driver, string $name, array $col): string
+    private function columnType(string $driver, string $name, string $type): string
     {
-        $type = trim($col['type']);
+        $type = trim($type);
         if ($type === '') {
             throw new \RuntimeException("Invalid column type for '{$name}': empty value");
         }
         $this->assertSafeColumnTypeFragment($driver, $type, "column type '{$name}'");
+        return $type;
+    }
+
+    /** @param ColumnDefinition $col */
+    private function columnDefinition(string $driver, string $name, array $col): string
+    {
+        $type = $this->columnType($driver, $name, $col['type']);
         $nullable = $col['nullable'];
         $default = $col['default'] ?? null;
         $sql = $this->quoteIdent($driver, $name) . ' ' . $type;
         $sql .= $nullable ? ' NULL' : ' NOT NULL';
         if ($default !== null) {
-            $sql .= ' DEFAULT ' . $this->formatDefault($driver, $default);
+            $sql .= ' DEFAULT ' . $this->formatDefault($driver, $default, $type);
         }
         return $sql;
     }
@@ -339,24 +307,13 @@ final class SchemaSqlGenerator
         return SqlIdentifiers::quoteName($driver, $name);
     }
 
-    private function formatDefault(string $driver, mixed $default): string
+    private function formatDefault(string $driver, mixed $default, string $type): string
     {
-        if ($default === null) {
-            return 'NULL';
-        }
-        if (is_numeric($default)) {
-            return (string)$default;
+        if (is_array($default)) {
+            return MySqlDefault::literalSql($default['literal'], $type);
         }
         $def = (string)$default;
         $this->assertSafeSqlFragment($def, 'column default');
-        if ($driver === 'mysql') {
-            $upper = strtoupper($def);
-            if (!in_array($upper, ['CURRENT_TIMESTAMP', 'NOW()', 'CURRENT_DATE'], true)
-                && !(str_contains($def, '(') && str_contains($def, ')'))
-                && !(str_starts_with($def, "'") && str_ends_with($def, "'"))) {
-                return "'" . str_replace("'", "''", $def) . "'";
-            }
-        }
         $outer = $this->outerExpression($driver, $def);
         if ($outer === null || ($driver === 'mysql' && preg_match('/\bON\s+UPDATE\b/i', $outer) === 1)) {
             throw new \RuntimeException('Unsafe column default in schema snapshot');
@@ -367,6 +324,9 @@ final class SchemaSqlGenerator
     private function assertSafeColumnTypeFragment(string $driver, string $value, string $context): void
     {
         $this->assertSafeSqlFragment($value, $context);
+        if ($driver === 'mysql' && str_contains($value, '\\')) {
+            throw new \RuntimeException("Unsafe {$context}: backslash escapes depend on the MySQL session mode.");
+        }
         $outer = $this->outerExpression($driver, $value);
         if ($outer === null || preg_match('/\bUSING\b/i', $outer) === 1) {
             throw new \RuntimeException("Unsafe {$context} in schema snapshot");
@@ -400,14 +360,17 @@ final class SchemaSqlGenerator
         $code = '';
         $start = 0;
         foreach (SqlLexer::scan($value, SqlScan::Statement, $mode) as $offset => $span) {
-            if ($span === SqlLexer::AMBIGUOUS || $span[0] === '#'
-                || ($driver === 'mysql' && $span[0] === '$')) {
+            if ($span === SqlLexer::AMBIGUOUS || $span[0] === '#') {
                 return null;
             }
             $code .= substr($value, $start, $offset - $start) . ' ';
             $start = $offset + strlen($span);
         }
         $code .= substr($value, $start);
+        // Snapshots accept a narrower DDL grammar than MySQL query identifiers.
+        if ($driver === 'mysql' && SqlLexicalRules::mayHaveDollarQuote($code)) {
+            return null;
+        }
 
         $outer = '';
         $stack = [];
@@ -451,7 +414,7 @@ final class SchemaSqlGenerator
                 $hasDropTable = true;
                 $manual[] = [
                     'type' => 'destructive_drop_table',
-                    'message' => 'Dropping table is destructive; verify data retention/backup plan.',
+                    'message' => "Dropping table is destructive. Verify the retention and backup plan for {$table}.",
                     'table' => $table,
                 ];
             }
@@ -461,7 +424,7 @@ final class SchemaSqlGenerator
             foreach ($change->droppedColumns as $column) {
                 $manual[] = [
                     'type' => 'destructive_drop_column',
-                    'message' => 'Dropping column is destructive; verify data migration or archival.',
+                    'message' => "Dropping column is destructive. Verify migration or archival of {$table}.{$column}.",
                     'table' => $table,
                     'column' => $column,
                 ];
@@ -489,7 +452,7 @@ final class SchemaSqlGenerator
         if ($hasAddTable && $hasDropTable) {
             $manual[] = [
                 'type' => 'rename_table_candidate',
-                'message' => 'Detected add+drop tables; possible table rename requires manual migration.',
+                'message' => 'Review the added and dropped tables for a possible rename.',
             ];
         }
 
@@ -497,7 +460,7 @@ final class SchemaSqlGenerator
             if ($change->addedColumns !== [] && $change->droppedColumns !== []) {
                 $manual[] = [
                     'type' => 'rename_column_candidate',
-                    'message' => "Detected add+drop columns in {$table}; possible column rename requires manual migration.",
+                    'message' => "Review the added and dropped columns in {$table} for a possible rename.",
                     'table' => $table,
                     'added' => $change->addedColumns,
                     'dropped' => $change->droppedColumns,
@@ -509,173 +472,22 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param list<string> $statements
-     * @return array{idempotent:bool,warnings:list<string>}
+     * @internal The inverse SQL may need review even if it has no manual steps of its own.
+     * @param array{statements:list<string>,manual:list<array<string,mixed>>,...} $up
+     * @param array{statements:list<string>,manual:list<array<string,mixed>>,...} $down
+     * @return RollbackPolicy
      */
-    private function analyzeIdempotency(array $statements): array
-    {
-        $warnings = [];
-        foreach ($statements as $index => $statement) {
-            if ($this->statementIsIdempotent($statement)) {
-                continue;
-            }
-            $warnings[] = sprintf(
-                'Statement #%d is not idempotent: %s',
-                $index + 1,
-                trim($statement)
-            );
-        }
-
-        return [
-            'idempotent' => $warnings === [],
-            'warnings' => $warnings,
-        ];
-    }
-
-    private function statementIsIdempotent(string $statement): bool
-    {
-        $sql = strtoupper(trim($statement));
-
-        if (str_starts_with($sql, 'CREATE TABLE IF NOT EXISTS ')) {
-            return true;
-        }
-        if (str_starts_with($sql, 'DROP TABLE IF EXISTS ')) {
-            return true;
-        }
-        if (str_starts_with($sql, 'DROP INDEX IF EXISTS ')) {
-            return true;
-        }
-        if (preg_match('/^ALTER TABLE .+ DROP COLUMN IF EXISTS .+$/', $sql) === 1) {
-            return true;
-        }
-        if (preg_match('/^ALTER TABLE .+ DROP CONSTRAINT IF EXISTS .+$/', $sql) === 1) {
-            return true;
-        }
-        if (preg_match('/^ALTER TABLE .+ DROP CONSTRAINT IF EXISTS .+_PKEY$/', $sql) === 1) {
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * @param list<string> $statements
-     * @return DirectionRisk
-     */
-    private function classifySqlRiskDirection(array $statements, string $direction): array
-    {
-        $steps = [];
-        $summary = [
-            'safe' => 0,
-            'recheck' => 0,
-            'manual' => 0,
-        ];
-
-        foreach ($statements as $index => $statement) {
-            $risk = $this->classifySqlStatementRisk($statement);
-            $level = $risk['level'];
-            $summary[$level]++;
-            $steps[] = [
-                'index' => $index + 1,
-                'direction' => $direction,
-                'level' => $level,
-                'reason' => $risk['reason'],
-                'statement' => trim($statement),
-            ];
-        }
-
-        return [
-            'overall' => $summary['manual'] > 0 ? 'manual' : ($summary['recheck'] > 0 ? 'recheck' : 'safe'),
-            'summary' => $summary,
-            'steps' => $steps,
-        ];
-    }
-
-    /**
-     * @return array{level:'safe'|'recheck'|'manual',reason:string}
-     */
-    private function classifySqlStatementRisk(string $statement): array
-    {
-        $sql = strtoupper(trim($statement));
-
-        if (str_starts_with($sql, 'DROP TABLE ')) {
-            return [
-                'level' => 'manual',
-                'reason' => 'Destructive table drop requires manual validation.',
-            ];
-        }
-
-        if (preg_match('/^ALTER TABLE .+ DROP COLUMN( IF EXISTS)? .+$/', $sql) === 1) {
-            return [
-                'level' => 'manual',
-                'reason' => 'Destructive column drop requires manual validation.',
-            ];
-        }
-
-        if (preg_match('/^ALTER TABLE .+ ALTER COLUMN .+ TYPE .+$/', $sql) === 1) {
-            return [
-                'level' => 'manual',
-                'reason' => 'Column type change may require explicit data migration.',
-            ];
-        }
-
-        if (preg_match('/^ALTER TABLE .+ MODIFY COLUMN .+$/', $sql) === 1) {
-            return [
-                'level' => 'manual',
-                'reason' => 'Column modify may require backfill and manual checks.',
-            ];
-        }
-
-        if (preg_match('/^ALTER TABLE .+ ALTER COLUMN .+ SET NOT NULL$/', $sql) === 1) {
-            return [
-                'level' => 'manual',
-                'reason' => 'NOT NULL tighten requires backfill validation.',
-            ];
-        }
-
-        if (
-            str_starts_with($sql, 'CREATE INDEX ')
-            || str_starts_with($sql, 'CREATE UNIQUE INDEX ')
-            || str_starts_with($sql, 'DROP INDEX ')
-            || str_contains($sql, 'ADD CONSTRAINT')
-            || str_contains($sql, 'DROP CONSTRAINT')
-            || str_starts_with($sql, 'ALTER TABLE ') && str_contains($sql, ' ADD COLUMN ')
-            || str_starts_with($sql, 'ALTER TABLE ') && str_contains($sql, ' DROP PRIMARY KEY')
-            || str_starts_with($sql, 'ALTER TABLE ') && str_contains($sql, ' ADD PRIMARY KEY')
-        ) {
-            return [
-                'level' => 'recheck',
-                'reason' => 'Schema operation may affect locks/performance; verify in maintenance window.',
-            ];
-        }
-
-        if ($this->statementIsIdempotent($statement)) {
-            return [
-                'level' => 'safe',
-                'reason' => 'Idempotent guarded DDL statement.',
-            ];
-        }
-
-        return [
-            'level' => 'recheck',
-            'reason' => 'Non-idempotent statement requires additional review.',
-        ];
-    }
-
-    /**
-     * @param string[] $up
-     * @param string[] $down
-     * @param array<int,array<string,mixed>> $manualForward
-     * @return array{mode:'auto'|'manual-only',reasons:list<string>}
-     */
-    private function buildRollbackPolicy(array $up, array $down, array $manualForward): array
+    public static function rollbackPolicy(array $up, array $down): array
     {
         $reasons = [];
-        if ($up !== [] && $down === []) {
+        if ($up['statements'] !== [] && $down['statements'] === []) {
             $reasons[] = 'Rollback SQL is empty for non-empty up migration.';
         }
-        if ($manualForward !== []) {
+        if ($up['manual'] !== []) {
             $reasons[] = 'Forward diff contains manual migration zones.';
+        }
+        if ($down['manual'] !== []) {
+            $reasons[] = 'Rollback contains manual migration zones.';
         }
         return [
             'mode' => $reasons === [] ? 'auto' : 'manual-only',

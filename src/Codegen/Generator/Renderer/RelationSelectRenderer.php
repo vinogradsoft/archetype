@@ -10,6 +10,7 @@ use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\DirectSelectPlan;
 use Archetype\Codegen\Planning\LazyRelationPlan;
+use Archetype\Codegen\Planning\RelationLoad;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
 use Archetype\Codegen\Planning\RelationSelect;
@@ -126,9 +127,14 @@ final readonly class RelationSelectRenderer
                 $method = $statement->id;
                 $lines[] = "{$pad}    {$key} = " . self::ownerKey($values) . ';';
                 $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
+                $depth = self::depthArguments($this->scope, $plan, $statement->relations, $relation, $pad . '        ', $lines);
                 if ($relation->cacheId !== null) {
                     array_push($lines, ...$this->renderCachedCollectionSelectLoad(
-                        $relation->cacheId, $statement, $args, $params, "{$cache}[{$key}]", $indent + 8,
+                        $relation->cacheId, $statement, $args, $params, "{$cache}[{$key}]", $indent + 8, $depth,
+                    ));
+                } elseif ($depth !== '') {
+                    array_push($lines, ...$this->renderHydrateRows(
+                        $statement, "\$this->dataAccess->{$method}({$args})", "{$cache}[{$key}]", $indent + 8, $depth,
                     ));
                 } else {
                     $lines[] = "{$pad}        {$cache}[{$key}] = \$this->{$method}({$args});";
@@ -151,6 +157,33 @@ final readonly class RelationSelectRenderer
         return $lines;
     }
 
+    /**
+     * Check before SQL or a cache hit. Only the nested call advances this declaration's counter.
+     * @param string[] $lines
+     */
+    public static function depthArguments(
+        MethodScope $scope, RelationPlan $parent, ?RelationPlan $target, RelationLoad $load, string $pad, array &$lines,
+    ): string {
+        $arguments = '';
+        foreach ($target->depths ?? [] as $key => $index) {
+            if (!isset($parent->depths[$key])) {
+                // A public-only root cannot have spent any depth yet. All limits are positive.
+                $arguments .= $key === $load->depthKey ? ', 1' : ', 0';
+                continue;
+            }
+            $value = $scope->local('__depth' . $index);
+            if ($key === $load->depthKey) {
+                $error = var_export("Relation '{$key}' exceeds maxDepth={$load->maxDepth}", true);
+                $lines[] = "{$pad}if ({$value} >= {$load->maxDepth}) {";
+                $lines[] = "{$pad}    throw new \\RuntimeException({$error});";
+                $lines[] = "{$pad}}";
+                $value .= ' + 1';
+            }
+            $arguments .= ", {$value}";
+        }
+        return $arguments;
+    }
+
     /** @param array<string, string> $values SQL expressions in single-select parameter order. */
     public static function ownerKey(array $values): string
     {
@@ -166,6 +199,7 @@ final readonly class RelationSelectRenderer
         string $params,
         string $result,
         int $indent,
+        string $depth = '',
     ): array {
         $cacheKey = $this->scope->local('__relCacheKey');
         $data = $this->scope->local('__relData');
@@ -179,19 +213,22 @@ final readonly class RelationSelectRenderer
             "{$pad}    {$data} = \$this->dataAccess->{$method}({$args});",
             "{$pad}    \$this->l2CollectionCacheStoreRows({$relation}, {$cacheKey}, {$data});",
             "{$pad}}",
-            ...$this->renderHydrateRows($statement, $data, $result, $indent),
+            ...$this->renderHydrateRows($statement, $data, $result, $indent, $depth),
         ];
     }
 
     /** @return list<string> */
-    public function renderHydrateRows(CompiledSelect $statement, string $source, string $result, int $indent): array
-    {
+    public function renderHydrateRows(
+        CompiledSelect $statement, string $source, string $result, int $indent, string $depth = '',
+    ): array {
         $itemRow = $this->scope->local('__itemRow');
         $relTx = $this->scope->local('__relTx');
         $hydrate = GeneratedNames::relationHydrator($statement->id);
         $pad = str_repeat(' ', $indent);
         if ($statement->relations !== null) {
-            return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
+            $call = "\$this->{$hydrate}({$source}{$depth})";
+            $value = $statement->shareRows ? "array_values({$call})" : $call;
+            return ["{$pad}{$result} = {$value};"];
         }
         $managed = $statement->rowTransaction;
         $args = $managed ? "{$itemRow}, {$relTx}" : $itemRow;

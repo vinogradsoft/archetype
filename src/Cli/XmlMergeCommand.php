@@ -69,7 +69,9 @@ final class XmlMergeCommand extends ScriptCommand
         }
 
         if ($input->getOption('list') === true) {
-            $output->writeln($result->writtenFiles, OutputInterface::OUTPUT_RAW);
+            foreach ($result->writtenFiles as $file) {
+                $this->writeLine($output, $file);
+            }
         }
 
         $output->writeln(sprintf(
@@ -79,10 +81,10 @@ final class XmlMergeCommand extends ScriptCommand
             count($result->conflicts)
         ));
         if ($result->outDir !== null && $result->outDir !== '') {
-            $output->writeln('Merged XML written to ' . $result->outDir, OutputInterface::OUTPUT_RAW);
+            $this->writeLine($output, 'Merged XML written to ' . $result->outDir);
         }
         if ($result->reportOut !== null && $result->reportOut !== '') {
-            $output->writeln('Merge report written to ' . $result->reportOut, OutputInterface::OUTPUT_RAW);
+            $this->writeLine($output, 'Merge report written to ' . $result->reportOut);
         }
 
         return Command::SUCCESS;

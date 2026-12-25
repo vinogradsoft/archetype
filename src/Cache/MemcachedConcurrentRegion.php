@@ -6,10 +6,10 @@ namespace Archetype\Cache;
 final class MemcachedConcurrentRegion extends MemcachedRegion implements ConcurrentRegion
 {
     public function __construct(
-        \Memcached $memcached,
+        MemcachedMetaClient $memcached,
         string $name,
         string $kind,
-        string $namespace = 'archetype:l2',
+        string $namespace,
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
         private readonly int $lockRetryDelayUs = 1000
@@ -36,7 +36,7 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
         $deadline = microtime(true) + ($this->lockWaitTimeoutMs / 1000);
 
         while (true) {
-            if ($this->memcached->add($lockKey, $lockValue, $this->expiration($this->lockLifetime))) {
+            if ($this->memcached->set($lockKey, $lockValue, $this->lockLifetime, onlyIfAbsent: true)) {
                 return new Lock($lockValue, $this->lockLifetime);
             }
 
@@ -57,21 +57,6 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
         }
 
         $lockKey = $this->keySpace->lockKey($version, $key);
-        $current = $this->memcached->get($lockKey, null, \Memcached::GET_EXTENDED);
-        if (!is_array($current) || $this->memcached->getResultCode() !== \Memcached::RES_SUCCESS) {
-            return;
-        }
-        $value = $current['value'] ?? null;
-        $cas = $current['cas'] ?? null;
-        if (!is_string($value) || $value !== $lock->getValue()) {
-            return;
-        }
-        if (!is_string($cas) && !is_int($cas) && !is_float($cas)) {
-            return;
-        }
-
-        if ($this->memcached->cas($cas, $lockKey, '__released__', 1)) {
-            $this->memcached->delete($lockKey);
-        }
+        $this->memcached->delete($lockKey, $lock->getValue());
     }
 }

@@ -5,7 +5,9 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\SessionContext;
@@ -22,6 +24,11 @@ final class KeyExample
     public string $name;
 }
 
+interface KeyRows
+{
+    public function rows(): array;
+}
+
 interface KeyExamples
 {
     public function find(string $id): KeyExample;
@@ -30,6 +37,51 @@ interface KeyExamples
 
 final class CodegenIdentityMapAttachMergeTest extends TestCase
 {
+    public function testInvalidRawIdCannotReuseOrReplaceAManagedRow(): void
+    {
+        foreach (['RawSimple' => '', 'RawCompound' => '<id property="bucket" column="bucket"/>'] as $prefix => $extra) {
+            $mapping = (new MappingCompiler())->compileXml(<<<XML
+                <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\KeyRows">
+                  <resultMap id="Record" type="Test\Integration\KeyExample">
+                    <id property="id" column="id" cast="int"/>{$extra}
+                    <result property="name" column="name"/>
+                  </resultMap>
+                  <select id="rows" resultMap="Record">SELECT id, bucket, name FROM records</select>
+                </mapper>
+                XML);
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+            $id = '1';
+            $db = $this->createMock(Client::class);
+            $db->method('getTransactionManager')->willReturn(new NoopTransactionExecutor('default'));
+            $db->method('select')->willReturnCallback(static function () use (&$id): array {
+                return [['id' => $id, 'bucket' => 'A', 'name' => 'first']];
+            });
+            $clients = new ClientRegistry();
+            $clients->register('default', static fn() => $db);
+            $context = new SessionContext();
+            $mapper = ($mapping->symbols->registry)::create($clients, $context);
+            $original = $mapper->rows()[0];
+            $original->name = 'pending';
+            $key = IdentityKey::encode($extra === '' ? 1 : ['A', 1]);
+            $snapshot = $context->snapshotMap->get(KeyExample::class, $key);
+            foreach ([true, false, 1.0, 1.25, [1], new \stdClass(), STDIN, new class implements \Stringable {
+                public function __toString(): string { return '1'; }
+            }] as $id) {
+                try {
+                    $mapper->rows();
+                } catch (\UnexpectedValueException $e) {
+                    self::assertSame($original, $context->identityMap->get(KeyExample::class, $key));
+                    self::assertSame($snapshot, $context->snapshotMap->get(KeyExample::class, $key));
+                    continue;
+                }
+                self::fail('Accepted raw ID of type ' . get_debug_type($id));
+            }
+            $id = 1;
+            self::assertSame($original, $mapper->rows()[0]);
+            self::assertSame('pending', $original->name);
+        }
+    }
+
     public function testUnassignedIntegerIdCannotLeaveAStaleLookupForTheStringZero(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'

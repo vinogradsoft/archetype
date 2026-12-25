@@ -15,6 +15,55 @@ use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkChangeTrackingTest extends TestCase
 {
+    public static function queuedOperations(): iterable
+    {
+        yield 'insert' => ['add'];
+        yield 'update' => ['persist'];
+        yield 'explicit fields' => ['markDirty'];
+        yield 'delete' => ['remove'];
+        yield 'orphans' => ['removeOrphans'];
+        yield 'orphans by owner' => ['removeOrphansByOwner'];
+    }
+
+    /** @dataProvider queuedOperations */
+    public function testFlushRequiresAWriterForEveryQueuedOperationBeforeBeginning(string $operation): void
+    {
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new class([TestTrackedEntity::class => $mapper]) extends MapperRegistry {
+            public bool $registered = true;
+
+            public function getWriteMapper(string $class, bool $required = true): ?WriteGraphMapper
+            {
+                return $this->registered ? parent::getWriteMapper($class, $required)
+                    : (new MapperRegistry())->getWriteMapper($class, $required);
+            }
+        };
+        $tx = new RecordingTransactionExecutor();
+        $work = new UnitOfWork($registry, $tx);
+        $entity = new TestTrackedEntity(1, 'alpha');
+        $registry->getIdentityMap()->put(TestTrackedEntity::class, '1', $entity);
+        $work->snapshot($entity);
+        match ($operation) {
+            'markDirty' => $work->markDirty($entity, ['name']),
+            'removeOrphans' => $work->removeOrphans($entity, 'children', [new TestTrackedEntity(2, 'child')]),
+            'removeOrphansByOwner' => $work->removeOrphansByOwner($entity, 'children'),
+            default => $work->{$operation}($entity),
+        };
+        $registry->registered = false;
+        try {
+            $work->flush();
+            self::fail('Flush accepted an operation without a registered mapper.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString(TestTrackedEntity::class, $error->getMessage());
+            self::assertStringContainsString('not registered', $error->getMessage());
+        }
+        self::assertSame([], $tx->events);
+        self::assertSame(1, $work->pendingCount());
+        $registry->registered = true;
+        $work->flush();
+        self::assertSame(0, $work->pendingCount());
+    }
+
     public function testMarkDirtySkipsUpdateWhenSnapshotUnchanged(): void
     {
         $mapper = new TestChangeTrackingMapper();

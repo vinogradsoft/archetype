@@ -10,6 +10,12 @@ use Archetype\Util\LocalPath;
 /** @internal PSR-0 destinations also identify classes on case-insensitive filesystems. */
 final class ClassPaths
 {
+    // Win32 reserves device names even with extensions. The extra digits are ¹, ² and ³
+    // in UTF-8 or the single-byte encoding accepted by custom generators.
+    private const string WINDOWS_DEVICE = '(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)(?:[1-9]|\xC2?[\xB9\xB2\xB3]))';
+    private const string INVALID_PATH = '~(?:^|/)' . self::WINDOWS_DEVICE . ' *(?:[./]|\z)'
+        . '|[<>:"|?*\x00-\x1F]|[. ](?:/|\z)~i';
+
     /** @var array<string, string> */
     private array $owners = [];
 
@@ -27,6 +33,14 @@ final class ClassPaths
         $claims = $normalized = [];
         foreach ($paths as $relative) {
             $path = $this->normalizeRelativePath($relative);
+            if (preg_match(self::INVALID_PATH, $path) === 1) {
+                // Only split again for the diagnostic. The same rule matches a single component.
+                $invalid = preg_grep(self::INVALID_PATH, explode('/', $path));
+                $component = $invalid === false ? $path : reset($invalid);
+                throw new MappingException(
+                    "Invalid Windows path component '{$component}' in {$relative} from {$source}"
+                );
+            }
             $key = strtolower($path);
             $owner = $this->owners[$key] ?? $claims[$key] ?? null;
             if ($owner !== null) {

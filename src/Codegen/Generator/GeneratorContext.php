@@ -8,6 +8,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Php\ResultMapMethods;
+use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledStatement;
 
 final readonly class GeneratorContext
@@ -21,13 +22,27 @@ final readonly class GeneratorContext
         $this->symbols = $mapping->symbols;
         $parameters = [];
         foreach ($mapping->statements as $statement) {
-            $parameters[$statement->id] = new StatementParameters($statement->parameterOrder, $statement->signature);
+            $parameters[$statement->id] = new StatementParameters(
+                $statement->parameterOrder, $statement->signature, $statement->bindings,
+            );
         }
         $this->parameters = $parameters;
     }
 
     public function parameters(CompiledStatement $statement): StatementParameters
     {
+        return $this->parameters[$statement->id];
+    }
+
+    /**
+     * A variadic input is already an array in the public method. Keep the
+     * internal argument positional so progress can follow it by reference.
+     */
+    public function executionParameters(CompiledStatement $statement): StatementParameters
+    {
+        if ($statement instanceof CompiledDml && $statement->trackedBulk !== null && $statement->signature?->variadic) {
+            return new StatementParameters($statement->parameterOrder, null);
+        }
         return $this->parameters[$statement->id];
     }
 
@@ -60,11 +75,11 @@ final readonly class GeneratorContext
     public function renderIdentityCheck(string $source, string $result, string $property, bool $conversion = false): array
     {
         // Conversions use locals. A mapped getter, by contrast, must only run once.
-        $guard = $conversion ? "{$result} !== {$source} && !is_object({$result}) && " : "!is_object({$source}) && ";
-        $key = '\\Archetype\\Mapper\\IdentityKey::encode';
+        $guard = $conversion ? "{$result} !== {$source} && " : '';
+        $key = '\\Archetype\\Mapper\\IdentityKey';
         $action = $conversion ? 'Conversion' : 'Assignment';
         return [
-            "if ({$guard}{$key}({$result}) !== {$key}({$source})) {",
+            "if ({$guard}{$key}::component({$result}) !== {$key}::column({$source})) {",
             "    throw new \\UnexpectedValueException('{$action} changes identity for {$property}');",
             '}',
         ];
@@ -82,30 +97,21 @@ final readonly class GeneratorContext
             $error = var_export('Missing column: ' . $prefix . $column, true);
             // Only check for a missing alias when the fast path has no usable key.
             $absent = "(array_key_exists({$name}, {$rowVar}) ? null : throw new \\RuntimeException({$error}))";
-            if (count($columns) === 1) {
-                return $this->renderScalarKey($part, "isset({$part})", $absent);
-            }
             $parts[] = "{$part} ?? {$absent}";
         }
-        return $this->renderKeyExpr($parts);
+        return $this->renderKeyExpr($parts, raw: true);
     }
 
     /** @param list<string> $parts PHP expressions in ID column order. */
-    public function renderKeyExpr(array $parts): string
+    public function renderKeyExpr(array $parts, bool $raw = false): string
     {
         if ($parts === []) {
             return 'null';
         }
-        if (count($parts) === 1) {
-            $part = $parts[0];
-            return $this->renderScalarKey($part, "{$part} !== null", 'null');
-        }
-        return '\\Archetype\\Mapper\\IdentityKey::encode([' . implode(', ', $parts) . '])';
-    }
-
-    private function renderScalarKey(string $part, string $present, string $absent): string
-    {
-        return "({$present} && {$part} !== '' && {$part} !== 0) ? ((string){$part}) : {$absent}";
+        $single = count($parts) === 1;
+        $method = $raw ? ($single ? 'column' : 'columns') : ($single ? 'component' : 'encode');
+        $value = $single ? $parts[0] : '[' . implode(', ', $parts) . ']';
+        return "\\Archetype\\Mapper\\IdentityKey::{$method}({$value})";
     }
 
     public function renderScalarCastExpr(string $valueExpr, ?ScalarType $type): string

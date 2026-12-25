@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlScan;
 
@@ -71,7 +72,7 @@ final readonly class SqlGrammar
             }
             $out .= match ($span[0]) {
                 '-', '#' => ' ',
-                '$' => $dialect === SqlDialect::PgSql ? self::dollarLiteral($span) : $span,
+                '$' => $dialect === SqlDialect::PgSql ? SqlFragments::postgresDollarLiteral($span) : $span,
                 default => $span,
             };
             $start = $offset + strlen($span);
@@ -86,28 +87,6 @@ final readonly class SqlGrammar
         }
         return preg_replace('/#\{(' . SqlLexer::PLACEHOLDER_NAME . ')\}/', ':$1', $code)
             ?? throw new \RuntimeException('Cannot specialize SQL placeholders: ' . preg_last_error_msg());
-    }
-
-    /**
-     * PDO_PGSQL can skip the closing dollar tag after comment syntax or a
-     * nested tag, losing every subsequent bind. Keep the bytes in an escape
-     * string in those cases. Only rewrite complete tokens from the SQL lexer.
-     */
-    private static function dollarLiteral(string $span): string
-    {
-        $end = strpos($span, '$', 1);
-        if ($end === false) {
-            return $span;
-        }
-        $size = $end + 1;
-        if (strlen($span) < 2 * $size || !str_ends_with($span, substr($span, 0, $size))) {
-            return $span;
-        }
-        $body = substr($span, $size, -$size);
-        if (!str_contains($body, '--') && !str_contains($body, '/*') && !str_contains($body, '$')) {
-            return $span;
-        }
-        return "E'" . strtr($body, ["\\" => "\\\\", "'" => "''"]) . "'";
     }
 
     public function lockClause(StatementIr $statement): ?string

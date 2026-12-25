@@ -4,12 +4,15 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Linking;
 
 use Archetype\Codegen\Analysis\MapColumns;
+use Archetype\Codegen\Dialect\SelectKeySource;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Sql\SqlDialect;
 use Archetype\Util\Identifier;
 
 /** @internal Resolve the active methods before any consumer inspects parameter order or cache eligibility. */
@@ -22,6 +25,7 @@ final class StatementLinker
     public function __construct(
         private readonly array $results,
         private readonly array $writes,
+        private readonly ?SqlDialect $dialect,
     ) {}
 
     /** @return array<string, LinkedStatement> */
@@ -56,6 +60,9 @@ final class StatementLinker
         $pagination = $paginationId === null ? null : $mapper->getPagination($paginationId)
             ?? throw MappingException::unknownReference($statement, 'pagination', $paginationId);
 
+        if ($statement->insert?->selectKey !== null) {
+            $this->linkKeyRead($mapper, $statement);
+        }
         // A missing method is a contract error. Check it in declaration order after name collisions.
         $signature = $mapper->getInterface()->methods[$statement->id] ?? null;
         if ($signature !== null) {
@@ -74,6 +81,34 @@ final class StatementLinker
         );
     }
 
+    /** Resolve the key's own inputs before inferring or verifying the method signature. */
+    private function linkKeyRead(MapperIr $mapper, StatementIr $statement): void
+    {
+        $key = $statement->insert->selectKey;
+        $filter = $mapper->getGlobalFilter();
+        $deleted = $mapper->getSoftDeleteColumn();
+        if ($key->sql === '' || ($statement->tenantParam === null && $filter === null && $deleted === null)) {
+            return;
+        }
+        try {
+            if ($key->inputs->hasText || $key->inputs->textParams !== []) {
+                throw new \RuntimeException('Text substitution makes the row source variable');
+            }
+            $dialects = SelectKeySource::resolve($key->sql, $this->dialect, $statement->tenantColumn, $deleted, $filter?->getSql());
+        } catch (\RuntimeException|\InvalidArgumentException $error) {
+            throw new MappingException(
+                "Invalid selectKey for insert '{$statement->id}': " . $error->getMessage()
+                . '. Use a single-table SELECT, keyFromParam, returning or the driver key.', previous: $error,
+            );
+        }
+        $scope = $dialects === null ? new SelectOptionsIr(
+            softDeleteColumn: $deleted,
+            globalFilters: $filter === null ? [] : [$filter->getSql()],
+            globalFilterParams: array_values($filter?->getParams() ?? []),
+        ) : null;
+        $statement->bindSelectKey($key->withRead($scope, $dialects ?? []));
+    }
+
     private function linkKey(StatementIr $statement, MethodSignatureIr $signature): void
     {
         $key = $statement->insert->selectKey;
@@ -81,7 +116,7 @@ final class StatementLinker
         [$name, $property] = $this->resolveKeyPropertyTarget($signature, $target, [
             ...$statement->inputs->params, ...$statement->inputs->textParams, ...$key->inputs->params, ...$key->inputs->textParams,
         ]);
-        $statement->bindKeyRecipient($name, $property, $signature->parameterClass($name));
+        $statement->bindSelectKey($key->withRecipient($name, $property, $signature->parameterClass($name)));
     }
 
     /**

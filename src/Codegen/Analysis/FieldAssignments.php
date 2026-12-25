@@ -10,27 +10,35 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Sql\SqlFragments;
 
 /**
- * @internal The same direct fields tests drive emitted SQL and collection-key checks.
+ * @internal The same direct fields tests drive SQL emission, graph policy and collection-key checks.
  * @phpstan-type FieldPart array{field: string, sql: string, params: string[]}
  */
-final class FieldAssignments
+final readonly class FieldAssignments
 {
     /**
-     * @param SqlNode[] $nodes
-     * @return array{SqlTextNode, non-empty-list<FieldPart>, SqlTextNode}|null
+     * @param non-empty-list<FieldPart> $parts
+     * @param list<SqlNode> $tail
      */
-    public static function update(array $nodes): ?array
+    private function __construct(public SqlTextNode $head, public array $parts, public array $tail) {}
+
+    /** @param SqlNode[] $nodes */
+    public static function update(array $nodes): ?self
     {
-        if (count($nodes) !== 3) {
-            return null;
-        }
-        [$head, $set, $tail] = array_values($nodes);
-        if (!$head instanceof SqlTextNode || !$set instanceof SqlSetNode || !$tail instanceof SqlTextNode
-            || $head->getTextParams() !== [] || $tail->getTextParams() !== []) {
+        $nodes = array_values($nodes);
+        $head = $nodes[0] ?? null;
+        $set = $nodes[1] ?? null;
+        if (!$head instanceof SqlTextNode || $head->getTextParams() !== [] || !$set instanceof SqlSetNode) {
             return null;
         }
         $parts = self::parts($set);
-        return $parts === null ? null : [$head, $parts, $tail];
+        return $parts === null ? null : new self($head, $parts, array_slice($nodes, 2));
+    }
+
+    /** Only a literal tail can be folded into the UPDATE or used as a fixed predicate. */
+    public function literalTail(): ?SqlTextNode
+    {
+        $tail = count($this->tail) === 1 ? $this->tail[0] : null;
+        return $tail instanceof SqlTextNode && $tail->getTextParams() === [] ? $tail : null;
     }
 
     /** @return non-empty-list<FieldPart>|null */

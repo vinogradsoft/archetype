@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\WriteEmbeddableIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
+use Archetype\Sql\SqlIdentifiers;
 
 /**
  * @internal Local fields first, followed by the fields of each embedded value in declaration order.
@@ -19,6 +20,8 @@ final readonly class MapColumns
     public array $byPath;
     /** @var array<string, string> Column name to path for a validated map. */
     public array $properties;
+    /** @var array<string, list<string>> Paths for configured policy columns, keyed by unqualified lowercase name. */
+    public array $policyPaths;
     /** @var array<string, EmbeddedColumn> Only paths that cross an embedded reference. */
     public array $nested;
     /** @var array<string, WriteFieldIr|WriteEmbeddableIr> Declaration controlling the write mode for each path. */
@@ -27,8 +30,9 @@ final readonly class MapColumns
     /**
      * @param T $map
      * @param array<string, EmbeddedMapping> $embedded By property.
+     * @param array<string, true> $policyColumns
      */
-    public function __construct(public ResultMapIr|WriteMapIr $map, public array $embedded)
+    public function __construct(public ResultMapIr|WriteMapIr $map, public array $embedded, array $policyColumns)
     {
         $this->type = ltrim($map->getType(), '\\');
         $columns = $nested = [];
@@ -48,8 +52,24 @@ final readonly class MapColumns
         }
         $this->byPath = $columns;
         $this->properties = array_flip($columns);
+        $paths = [];
+        if ($policyColumns !== []) {
+            foreach ($columns as $path => $name) {
+                $key = strtolower($name);
+                if (isset($policyColumns[$key])) {
+                    $paths[$key][] = $path;
+                }
+            }
+        }
+        $this->policyPaths = $paths;
         $this->nested = $nested;
         $this->writeDeclarations = $writes;
+    }
+
+    /** Strip the qualifier only on the policy declaration. A dot in a result alias is literal. */
+    public static function policyKey(string $column): string
+    {
+        return strtolower(SqlIdentifiers::unqualifiedColumn($column));
     }
 
     /** A direct property may be write-only. Nested reads require both mapped segments. */

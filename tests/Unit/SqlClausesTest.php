@@ -11,6 +11,22 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
 {
+    /** @group security */
+    public function testAppendedPredicateCannotStartAnotherSetBranch(): void
+    {
+        $source = 'SELECT id FROM samples';
+        $nested = "kind = 'EXCEPT' OR id IN (SELECT id FROM a UNION SELECT id FROM b)";
+        self::assertSame($source . " WHERE ({$nested})", SqlClauses::appendWhereClause($source, $nested));
+        foreach (['UNION ALL', 'intersect', 'EXCEPT'] as $operator) {
+            try {
+                SqlClauses::appendWhereClause($source, "active OR valid {$operator} SELECT 1");
+                self::fail('Accepted a compound predicate');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('predicate', $error->getMessage());
+            }
+        }
+    }
+
     public static function pageBounds(): iterable
     {
         yield 'both' => ['SELECT id FROM t;', 7, 3, 'SELECT id FROM t LIMIT 7 OFFSET 3', 'sqlite'];
@@ -34,6 +50,31 @@ final class SqlClausesTest extends TestCase
         string $sql, ?int $limit, ?int $offset, string $expected, string $mode,
     ): void {
         self::assertSame($expected, SqlClauses::appendPageBounds($sql, $limit, $offset, $mode));
+    }
+
+    public function testKeysetUsesTheSameBoundariesAsIndividualClauses(): void
+    {
+        $orders = ['s.stamp DESC', 's.id ASC'];
+        foreach ([
+            ['SELECT s.* FROM samples s;', 'portable'],
+            ['SELECT s.* FROM samples s WHERE a OR b FOR NO KEY UPDATE', 'standard'],
+            ["SELECT s.* FROM samples s WHERE a XOR b # tail\nLOCK IN SHARE MODE", 'mysql'],
+            ['SELECT s.id, max(s.stamp) FROM samples s GROUP BY s.id HAVING count(*) > 1', 'sqlite'],
+            ["SELECT * FROM (SELECT * FROM t LIMIT 1) s WHERE id > 0 -- report\nWINDOW w AS (ORDER BY s.id)", 'sqlite'],
+            ["SELECT s.id FROM samples s WHERE s.value <> ';' ; -- limit", 'standard'],
+        ] as [$sql, $dialect]) {
+            foreach ([null, '((s.stamp < :a) OR (s.stamp = :b AND s.id > :c))'] as $predicate) {
+                $filtered = $predicate === null ? $sql : SqlClauses::appendWhereClause($sql, $predicate, $dialect);
+                $ordered = SqlClauses::appendOrderByClauses($filtered, $orders, $dialect);
+                foreach ([null, 0, 7] as $limit) {
+                    self::assertSame(
+                        SqlClauses::appendPageBounds($ordered, $limit, null, $dialect),
+                        SqlClauses::applyKeyset($sql, $predicate, implode(', ', $orders), $limit, $dialect),
+                        $sql,
+                    );
+                }
+            }
+        }
     }
 
     public function testOffsetAsANameAndAsAPageBoundary(): void
@@ -125,7 +166,7 @@ SELECT /*+ hint */ 'a; b', $$word;$$ FROM users
 SQL;
         self::assertSame(
             $body . "  /* ; */ -- tail;\nWHERE active = 1",
-            SqlClauses::appendWhereClause($body . '; /* ; */ -- tail;', 'active = 1')
+            SqlClauses::appendWhereClause($body . '; /* ; */ -- tail;', 'active = 1', 'standard')
         );
         self::assertSame("WHERE /* one */ label = '/* text */' /* two */", SqlFragments::applyWhere("/* one */ AND label = '/* text */' /* two */"));
         self::assertSame('/*! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*! SQL_NO_CACHE */'));
@@ -572,6 +613,22 @@ SQL;
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('INSERT INTO');
         SqlClauses::applyInsertPolicy('INSERT INTO queue (id) SELECT id FROM users', ['created_at' => 'NOW()']);
+    }
+
+    public function testInsertPolicyRequiresOneOuterValuesSource(): void
+    {
+        $prefix = "INSERT INTO queue (id) VALUES ((SELECT 1 UNION SELECT 1))";
+        $values = ['tenant' => ':org'];
+        self::assertSame("INSERT INTO queue (id, tenant) VALUES ((SELECT 1 UNION SELECT 1), :org)",
+            SqlClauses::applyInsertPolicy($prefix, $values));
+        foreach (['UNION', 'EXCEPT', 'INTERSECT'] as $operator) {
+            try {
+                SqlClauses::applyInsertPolicy("{$prefix} {$operator} SELECT id, tenant FROM other", $values);
+                self::fail("Expected an error for {$operator}");
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString($operator, $error->getMessage());
+            }
+        }
     }
 
     /** @dataProvider duplicateColumns */

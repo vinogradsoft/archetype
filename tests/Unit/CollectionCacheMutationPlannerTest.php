@@ -485,6 +485,8 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     private function graphCache(ResultMapIr $map, ?CrudSide $side, bool $lookup, bool $composite = false): CollectionCachePlan
     {
         $config = $this->makeConfig();
+        $config['targetKeyColumns'] = null;
+        $config['idColumns'] = $map->getIdColumns();
         if ($composite) {
             array_unshift($config['paramOrder'], 'tenant');
             $config['paramColumns']['tenant'] = 'tenant_id';

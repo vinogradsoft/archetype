@@ -9,16 +9,34 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Linking\LinkedMapping;
 
-/** @internal Compiles one update chain for snapshotting, change detection and writes. */
+/**
+ * @internal Compiles one update chain for snapshotting, change detection and writes.
+ * @phpstan-import-type ChangeMask from \Archetype\Mapper\WriteGraphMapper
+ */
 final class UpdateFieldPlanner
 {
-    /** @param list<StatementIr> $statements */
+    /**
+     * @param list<StatementIr> $statements
+     * @param array<string, GraphPolicyPlan> $policies
+     */
     public static function plan(
         LinkedMapping $linked,
         ResultMapIr $map,
-        array $statements
+        array $statements,
+        array $policies,
     ): UpdateFieldPlan {
-        $properties = $masks = $allowlist = [];
+        // Every step shares the allowlist. A creator stays protected even on updates without an actor.
+        $protected = [];
+        if ($linked->mapper->getTenantColumn() !== null || $linked->mapper->getAuditActorParam() !== null) {
+            foreach ($statements as $statement) {
+                foreach ($linked->policyFields($map, $statement) as $path) {
+                    $protected[$path] = true;
+                }
+            }
+        }
+
+        $properties = $masks = $allowlist = $written = $byStep = [];
+        $supplied = null;
         $optimistic = $fullOnlyStatement = null;
         foreach ($statements as $statement) {
             if ($statement->update?->optimisticLock) {
@@ -27,16 +45,50 @@ final class UpdateFieldPlanner
                 }
                 $optimistic = $statement;
             }
-            $fields = self::properties($linked, $map, $statement);
-            $properties += $fields;
-            $keys = array_fill_keys(array_keys($fields), true);
-            if (in_array('fields', $statement->getParamOrder(), true)) {
-                $keys = self::mask($map, $statement, $keys);
-                $masks[$statement->id] = $keys;
-            } else {
-                $fullOnlyStatement ??= $statement->id;
+            $mapped = self::properties($linked, $map, $statement);
+            // Synchronized values belong to the snapshot, but grant no SET permissions.
+            $fields = $mapped;
+            $version = $statement->update?->versionProperty;
+            if ($version !== null) {
+                if (isset($protected[$version])) {
+                    throw new StatementPlanException($statement, "Policy field '{$version}' cannot also be the optimistic version");
+                }
+                $fields[$version] = $version;
             }
-            $allowlist += $keys;
+            $outputs = $policies[$statement->id]->assignments ?? [];
+            foreach ($outputs as $property => $_) {
+                $fields[$property] = $property;
+            }
+            // Keep any input the application SQL explicitly reads, even on a scoped write.
+            if ($outputs !== []) {
+                foreach ($linked->statements[$statement->id]->paths as [$root, $property]) {
+                    if ($property !== null && $root !== 'fields') {
+                        unset($outputs[$property]);
+                    }
+                }
+            }
+            $supplied = $supplied === null ? $outputs : array_intersect_key($supplied, $outputs);
+            $properties += $fields;
+            $keys = [];
+            foreach ($fields as $key => $path) {
+                if (!isset($protected[$key]) && !isset($protected[$path])) {
+                    $keys[$key] = true;
+                }
+            }
+            $mask = $statement->hasFieldMask() ? self::mask($map, $statement, $keys) : null;
+            GraphPolicyPlan::checkUpdate($linked, $statement);
+            if ($mask === null) {
+                $fullOnlyStatement ??= $statement->id;
+            } else {
+                // A branch can write more properties than the one that selected it.
+                $writable = array_intersect_key($mapped, $keys);
+                $byStep[$statement->id] = UpdateTargetPlanner::plan($linked, $map, $statement, $writable);
+                foreach ($byStep[$statement->id] as $field => $targets) {
+                    $written[$field] = ($written[$field] ?? []) + $targets;
+                }
+                $masks[$statement->id] = $mask;
+            }
+            $allowlist += $mask ?? $keys;
         }
         if ($statements === []) {
             foreach ($map->getFields() as $field) {
@@ -45,12 +97,67 @@ final class UpdateFieldPlanner
         }
         $required = [];
         $columns = $linked->resultColumns[$map->getId()];
-        foreach ($properties as $path) {
+        foreach (array_diff_key($properties, $supplied ?? []) as $path) {
             $required[$columns->root($path)] = true;
         }
+        $groups = [];
+        foreach ($written as $key => $targets) {
+            if ($targets === [$key => true]) {
+                unset($written[$key]);
+            } elseif (count($targets) > 1) {
+                foreach ($targets as $target => $_) {
+                    $groups[$key][$columns->root($properties[$target])] = true;
+                }
+            }
+        }
         return new UpdateFieldPlan(
-            $properties, $masks, $allowlist, $required, $optimistic?->update?->versionProperty, $fullOnlyStatement,
+            $properties, $masks, $allowlist, $required, $optimistic?->update?->versionProperty, $fullOnlyStatement, $written,
+            $written !== [] && $fullOnlyStatement === null ? self::changeMask($byStep, $groups) : null,
         );
+    }
+
+    /**
+     * Explicit masks name guards. Change detection starts with the snapshot keys they write.
+     * Prefer the matching guard when it writes the key, otherwise the first branch that does.
+     *
+     * @param array<string, array<string, array<string, true>>> $byStep Statement, guard, snapshot keys.
+     * @param array<string, array<string, true>> $required Top-level properties needed by each group.
+     * @return ChangeMask
+     */
+    private static function changeMask(array $byStep, array $required): array
+    {
+        $guards = $single = [];
+        foreach ($byStep as $id => $branches) {
+            foreach ($branches as $guard => $targets) {
+                $single[$guard] = !isset($single[$guard]) && count($targets) === 1 ? $id : false;
+                foreach ($targets as $key => $_) {
+                    if ($guard === $key || !isset($guards[$key])) {
+                        $guards[$key] = $guard;
+                    }
+                }
+            }
+        }
+
+        // A selected group already assigns this column. Omit a redundant single assignment
+        // only if its guard does nothing else anywhere in the chain.
+        $groups = [];
+        foreach ($required as $guard => $properties) {
+            $groups[$guard] = ['required' => $properties, 'covered' => []];
+        }
+        foreach ($byStep as $id => $branches) {
+            foreach ($branches as $guard => $targets) {
+                if (!isset($groups[$guard])) {
+                    continue;
+                }
+                foreach ($targets as $key => $_) {
+                    $other = $guards[$key];
+                    if ($single[$other] === $id) {
+                        $groups[$guard]['covered'][$other] = true;
+                    }
+                }
+            }
+        }
+        return ['guards' => $guards, 'groups' => $groups];
     }
 
     /** @return array<string, string> */
@@ -80,10 +187,6 @@ final class UpdateFieldPlanner
                 $properties[isset($write->nested[$path]) ? $write->byPath[$path] : $path] = $path;
             }
         }
-        $version = $statement->update?->versionProperty;
-        if ($version !== null) {
-            $properties[$version] = $version;
-        }
         return $properties;
     }
 
@@ -102,8 +205,8 @@ final class UpdateFieldPlanner
         }
         $unmapped = array_key_first(array_diff_key($assignments, $keys));
         if ($unmapped !== null) {
-            throw new \RuntimeException(
-                "Unknown SET key 'fields.{$unmapped}' for update '{$statement->id}' in resultMap '{$map->getId()}'"
+            throw new StatementPlanException(
+                $statement, "Unknown SET key 'fields.{$unmapped}' for update '{$statement->id}' in resultMap '{$map->getId()}'"
             );
         }
         $version = $statement->update?->versionProperty;

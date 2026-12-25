@@ -146,7 +146,7 @@ XML);
         self::assertCount(1, $this->calls);
         self::assertSame(1, substr_count($this->calls[0][0], 'RETURNING'));
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('already contains RETURNING');
+        $this->expectExceptionMessage('Invalid identifier list');
         $mapper->keyword('RETURNING');
     }
 

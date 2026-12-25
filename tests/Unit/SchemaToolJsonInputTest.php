@@ -14,6 +14,130 @@ final class SchemaToolJsonInputTest extends TestCase
 {
     use SchemaFixtures;
 
+    /** @dataProvider unsupportedDefaults */
+    public function testUnsupportedDefaultStopsBeforeHooksOrWritingThePlan(
+        string $driver, string $type, mixed $default, string $reason,
+    ): void {
+        $from = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        $to = $this->writeSnapshot(['driver' => $driver, 'tables' => ['notes' => ['columns' => [
+            'body' => ['type' => $type, 'nullable' => false, 'default' => $default],
+        ]]]]);
+        $out = $this->writeFile('reviewed');
+        foreach ([
+            new SchemaOptions('plan', from: $from, to: $to, out: $out),
+            new SchemaOptions('apply', from: $from, to: $to, reportOut: $out, preHooks: ['missing']),
+        ] as $options) {
+            try {
+                (new SchemaTool())->execute($options);
+                self::fail('Expected an invalid default to stop before running the hook.');
+            } catch (ToolException $failure) {
+                self::assertSame(2, $failure->exitCode());
+                self::assertStringContainsString($reason, $failure->getMessage());
+                self::assertSame('reviewed', file_get_contents($out));
+            }
+        }
+    }
+
+    public static function unsupportedDefaults(): iterable
+    {
+        yield 'multiple kinds' => ['mysql', 'varchar(80)', ['literal' => 'x', 'expression' => 'now()'], 'columns.body'];
+        yield 'numeric literal object' => ['mysql', 'varchar(80)', ['literal' => 7], 'columns.body'];
+        yield 'empty object' => ['mysql', 'varchar(80)', [], 'columns.body'];
+        yield 'PG has SQL expressions' => ['pgsql', 'text', ['literal' => 'x'], 'MySQL'];
+        yield 'SQL null not allowed' => ['mysql', 'int', 'NULL', 'NOT NULL'];
+        yield 'ambiguous quoted string' => ['mysql', 'varchar(80)', "'C:\\notes'", 'literal'];
+        yield 'ambiguous raw expression' => ['mysql', 'varchar(80)', "concat('C:\\notes', 'file')", 'literal'];
+        yield 'bad time precision' => ['mysql', 'timestamp', 'CURRENT_TIMESTAMP(7)', 'precision'];
+        yield 'exponent above the limit' => ['mysql', 'decimal(12,6)', '1e309', 'exponent'];
+        yield 'exponent below the limit' => ['mysql', 'decimal(12,6)', '1e-325', 'exponent'];
+        yield 'bit is not text' => ['mysql', 'bit(4)', ['literal' => '1'], 'columns.body'];
+        yield 'invalid bit digits' => ['mysql', 'bit(4)', "b'12'", 'columns.body'];
+        yield 'too many bits' => ['mysql', 'bit(4)', 16, 'columns.body'];
+        yield 'implicit bit width' => ['mysql', 'bit', 2, 'columns.body'];
+        yield 'excessive bit width' => ['mysql', 'bit(65)', 0, 'columns.body'];
+        yield 'extra characters before bit literal' => ['mysql', 'bit(4)', "xb'1'", 'columns.body'];
+        yield 'extra characters after bit literal' => ['mysql', 'bit(4)', "b'1'2", 'columns.body'];
+        yield 'trailing line break in bit literal' => ['mysql', 'bit(4)', "b'1'\n", 'columns.body'];
+        yield 'negative bit value' => ['mysql', 'bit', -1, 'columns.body'];
+        yield 'bit beyond PHP integer needs bit notation' => ['mysql', 'bit(64)', '18446744073709551615', 'columns.body'];
+    }
+
+    public function testExactMySqlNumbersArePreservedAcrossJsonDdlAndCatalogFormatting(): void
+    {
+        $from = $this->writeSnapshot(['driver' => 'mysql', 'tables' => []]);
+        $to = $this->writeFile(<<<'JSON'
+            {"driver":"mysql","tables":{"amounts":{"columns":{
+              "a":{"type":"bigint unsigned","nullable":false,"default":18446744073709551615},
+              "b":{"type":"decimal(19,13)","nullable":false,"default":"-00123456.1234567890123"},
+              "c":{"type":"decimal(12,6)","nullable":false,"default":0.000001},
+              "d":{"type":"decimal(12,6)","nullable":false,"default":"-1.25e+2"},
+              "e":{"type":"decimal(17,16)","nullable":false,"default":0.1234567890123456}
+            }}}}
+            JSON);
+        $tool = new SchemaTool();
+        $result = $tool->execute(new SchemaOptions('diff', from: $from, to: $to, sql: true));
+        self::assertSame([
+            'CREATE TABLE IF NOT EXISTS `amounts` (`a` bigint unsigned NOT NULL DEFAULT 18446744073709551615, '
+            . '`b` decimal(19,13) NOT NULL DEFAULT -123456.1234567890123, `c` decimal(12,6) NOT NULL DEFAULT 0.000001, '
+            . '`d` decimal(12,6) NOT NULL DEFAULT -125, `e` decimal(17,16) NOT NULL DEFAULT 0.1234567890123456)',
+        ], $result->sqlDiff['up']['statements']);
+        $catalog = json_decode(file_get_contents($to), true, flags: JSON_BIGINT_AS_STRING | JSON_THROW_ON_ERROR);
+        foreach (['b' => '-123456.1234567890123', 'c' => '0.000001', 'd' => '-125.000000', 'e' => '0.1234567890123456'] as $key => $value) {
+            $catalog['tables']['amounts']['columns'][$key]['default'] = $value;
+        }
+        $actual = $this->writeSnapshot($catalog);
+        self::assertSame([], $tool->execute(new SchemaOptions('diff', from: $actual, to: $to))->diff['changes']);
+    }
+
+    public function testJsonSnapshotAndExportUseTheSameRepresentationForTextAndTemporalDefaults(): void
+    {
+        $columns = [
+            'title' => ['type' => 'varchar(80)', 'nullable' => false, 'default' => "Путь\\'s"],
+            'price' => ['type' => 'decimal(8,3)', 'nullable' => false, 'default' => -1.25],
+            'quantity' => ['type' => 'int', 'nullable' => false, 'default' => 42],
+            'created' => ['type' => 'datetime(3)', 'nullable' => false, 'default' => 'NOW(3)'],
+        ];
+        $source = ['driver' => 'mysql', 'tables' => ['notes' => ['columns' => $columns]]];
+        $actual = $source;
+        $actual['tables']['notes']['columns']['title']['default'] = ['literal' => "Путь\\'s"];
+        $actual['tables']['notes']['columns']['price']['default'] = '-1.250';
+        $actual['tables']['notes']['columns']['quantity']['default'] = '42';
+        $actual['tables']['notes']['columns']['created']['default'] = 'current_timestamp(3)';
+        $tool = new SchemaTool();
+        $from = $this->writeSnapshot($source);
+        $to = $this->writeSnapshot($actual);
+        self::assertSame([], $tool->execute(new SchemaOptions('diff', from: $from, to: $to))->diff['changes']);
+        $plan = $tool->execute(new SchemaOptions('plan', from: $to, to: $from, json: true))->plan['migration'];
+        self::assertSame([], $plan['up']['statements']);
+        self::assertSame([], $plan['down']['statements']);
+        $preview = $tool->execute(new SchemaOptions('apply', from: $from, to: $to, rollback: true, dryRun: true));
+        self::assertTrue($preview->skipped);
+        self::assertFalse($preview->applyInfo['historyRecorded']);
+    }
+
+    public function testEqualSnapshotsStillRequireValidReferencesAndDefaults(): void
+    {
+        $tool = new SchemaTool();
+        $table = ['columns' => ['body' => ['type' => 'varchar(80)', 'nullable' => false]]];
+        $invalid = $table;
+        $invalid['columns']['body']['default'] = 'NULL';
+        foreach ([
+            'notes.primaryKey' => $table + ['primaryKey' => ['missing']],
+            'notes.columns.body.default' => $invalid,
+        ] as $path => $definition) {
+            $input = $this->writeSnapshot(['driver' => 'mysql', 'tables' => ['notes' => $definition]]);
+            foreach (['diff', 'plan', 'apply'] as $action) {
+                try {
+                    $tool->execute(new SchemaOptions($action, from: $input, to: $input, json: true));
+                    self::fail('Equal inputs must still be validated.');
+                } catch (ToolException $failure) {
+                    self::assertSame(ToolException::EXIT_INVALID_INPUT, $failure->exitCode());
+                    self::assertStringContainsString($path, $failure->getMessage());
+                }
+            }
+        }
+    }
+
     public function testExplicitlyEmptySchemaCanDescribeTableRemoval(): void
     {
         $from = $this->writeFile('{"driver":"pgsql","tables":{"items":{"columns":{"id":{"type":"int","nullable":false}}}}}');

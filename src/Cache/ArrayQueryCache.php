@@ -13,7 +13,7 @@ final class ArrayQueryCache implements QueryRevisions
 
     public function __construct(private readonly ArrayCacheStore $store, private readonly string $namespace)
     {
-        $name = RegionKeySpace::requireName($namespace);
+        $name = RegionKeySpace::requireNamespace($namespace);
         $store->queryRevisions[$name] ??= [];
         $this->revisions = &$store->queryRevisions[$name];
     }

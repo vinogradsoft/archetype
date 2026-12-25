@@ -196,6 +196,12 @@ final class RelationStatementValidator
                             "{$operation} statement '{$id}' must reference {$article} <{$expected}> statement"
                         );
                     }
+                    if ($operation === 'insertBatch' && $statement->insert?->upsert !== null) {
+                        throw (new MappingException(
+                            "insertBatch '{$id}' cannot confirm individual children of '{$relation->getProperty()}' after UPSERT. "
+                            . 'Use a separate insert for each child.'
+                        ))->inStatement($statement);
+                    }
                     if ($operation === 'insertBatch' && array_any(
                         $linked->graph->targets($resultMap, $relation),
                         static fn(ResultMapIr $target): bool => $target->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED
@@ -205,6 +211,7 @@ final class RelationStatementValidator
                         );
                     }
                     $this->validateBatchParameter($mapper, $statement, $param, $operation);
+                    OwnedBatchPolicyValidator::validate($linked, $resultMap, $relation, $operation, $statement);
                 }
             }
         }
@@ -301,6 +308,9 @@ final class RelationStatementValidator
         $write = $linked->writeFor($statement->id, $owner);
         try {
             foreach ($this->ownerArgumentPaths($statement) as $param) {
+                if ($param === $statement->tenantParam || $param === $statement->write?->auditActorParam) {
+                    continue;
+                }
                 [$root, $property] = PropertyPath::split($param, $context);
                 if (isset($objects[$root])) {
                     if ($objects[$root] !== $type) {

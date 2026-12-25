@@ -30,9 +30,6 @@ final class StatementSql
             return null;
         }
         $sql = $variant->sql;
-        foreach ($variant->filters as $filter) {
-            $sql = SqlClauses::appendWhereClause($sql, $filter, $variant->lexerMode);
-        }
         $lock = $plan->lockFor($dialect);
         return $lock === null ? $sql : SqlClauses::appendLockClause($sql, $lock, 'select ' . $id, $variant->lexerMode);
     }
@@ -91,12 +88,11 @@ final class StatementSql
                     $result['nodes'] = SqlNodeExplanation::describe($variant->nodes);
                 }
                 $result['textInputs'] = $variant->textParams;
-                $result['filters'] = $variant->filters;
                 if ($variant->deferred !== null) {
                     $result['deferred'] = [
                         'insert' => $variant->deferred->insert,
                         'assignments' => $variant->deferred->assignments,
-                        'conditions' => $variant->deferred->conditions,
+                        'conditions' => $variant->deferred->predicate === null ? [] : [$variant->deferred->predicate],
                     ];
                     if ($variant->deferred->returning !== null) {
                         $result['deferred']['returning'] = $variant->deferred->returning;

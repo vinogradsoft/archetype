@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Test\Generated\SharedRead" interface="Test\Integration\SharedRead\Queries">
+  <resultMap id="Member" type="Test\Integration\SharedRead\Member">
+    <id property="id" column="id"/>
+  </resultMap>
+  <resultMap id="Arm" type="Test\Integration\SharedRead\Arm">
+    <id property="id" column="id"/>
+    <association property="member" select="member" column="member_id"/>
+  </resultMap>
+  <resultMap id="Tag" type="Test\Integration\SharedRead\Tag" cacheUsage="read_only">
+    <id property="id" column="tag_id"/>
+    <result property="ownerId" column="owner_id"/>
+  </resultMap>
+  <resultMap id="Pair" type="Test\Integration\SharedRead\Pair">
+    <id property="id" column="owner_id"/>
+    <association property="left" resultMap="Arm" columnPrefix="l_"/>
+    <association property="right" resultMap="Arm" columnPrefix="r_"/>
+    <association property="later" select="member" column="other_id" lazy="true"/>
+    <collection property="tags" select="tags" batch="true" batchChunk="2"
+                column="owner_id" cacheUsage="read_only" backref="owner"/>
+  </resultMap>
+  <select id="pairs" resultMap="Pair">
+    SELECT id AS owner_id, id*2 AS l_id, 7 AS l_member_id, id*2+1 AS r_id, 7 AS r_member_id, 8 AS other_id
+    FROM pairs ORDER BY id DESC
+  </select>
+  <select id="member" resultMap="Member">SELECT #{id} AS id</select>
+  <select id="tags" resultMap="Tag">
+    SELECT owner_id, tag_id FROM tags WHERE owner_id IN
+    <foreach collection="owners" item="owner" open="(" close=")" separator=",">#{owner}</foreach>
+    ORDER BY tag_id DESC
+  </select>
+</mapper>

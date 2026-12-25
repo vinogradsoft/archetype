@@ -13,6 +13,8 @@ abstract readonly class RelationLoad
     public string $kind;
     public ?CollectionPlan $collection;
     public ?string $cacheId;
+    public ?int $maxDepth;
+    public ?string $depthKey;
     /** @var array<string, string> Owner columns in single-select parameter order, before adding the path prefix. */
     public array $columns;
     /** @var array<string, 'int'|'string'|'bool'> */
@@ -27,6 +29,8 @@ abstract readonly class RelationLoad
         $this->kind = $query->relation->getKind();
         $this->collection = CollectionPlan::forRelation($query->parent, $query->relation);
         $this->cacheId = $query->cacheId;
+        $this->maxDepth = $query->relation->getMaxDepth();
+        $this->depthKey = $this->maxDepth === null ? null : RelationQuery::key($query->parent, $query->relation);
         $this->columns = $query->columns;
         $types = [];
         foreach ($query->select->signature->parameters ?? [] as $name => $type) {

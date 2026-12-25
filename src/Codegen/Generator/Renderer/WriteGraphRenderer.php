@@ -17,15 +17,22 @@ use Archetype\Codegen\Planning\WriteOperationPlan;
 
 final readonly class WriteGraphRenderer
 {
+    private WritePolicyRenderer $policy;
+
     public function __construct(
         private GeneratorContext $context,
         private MappedStateRenderer $access,
         private L2CacheSyncRenderer $l2CacheSyncRenderer,
         private MapperWritePlan $plan,
-    ) {}
+    ) {
+        $this->policy = new WritePolicyRenderer($context, $access);
+    }
 
     private function state(string ...$parameters): WriteStateRenderer
     {
+        if ($this->plan->graph->contextual) {
+            array_push($parameters, 'write', 'collections');
+        }
         return new WriteStateRenderer(
             $this->context, $this->access, $this->plan, $this->l2CacheSyncRenderer, new MethodScope($parameters),
         );
@@ -33,7 +40,48 @@ final readonly class WriteGraphRenderer
 
     private function relations(WriteStateRenderer $state): RelationWriteRenderer
     {
-        return new RelationWriteRenderer($this->context, $this->access, $state);
+        return new RelationWriteRenderer($this->context, $this->access, $state, $this->policy);
+    }
+
+    /**
+     * @param string[] $setup
+     * @return string[]
+     */
+    private function prepareOperation(
+        WriteStateRenderer $state,
+        ResultMapIr $map,
+        WriteOperationPlan $operation,
+        array $setup,
+    ): array {
+        if (!$operation->managesState()) {
+            return $setup;
+        }
+        $publish = $operation->evictions !== [] || ($map->hasCache() && $operation->snapshot !== SnapshotAction::EVICT);
+        if ($setup !== [] && array_any($operation->steps, fn(GraphWriteStep $step): bool =>
+            $this->context->mapping->dml($step->statementId)->guardBindings
+        )) {
+            $setup = WriteStateRenderer::guardSetup($state->scope, '$__tx', $setup);
+        }
+        return [...$state->prepareWrite(self::writer($operation->clients), $publish), ...$setup];
+    }
+
+    /** @param non-empty-list<string> $clients */
+    private static function writer(array $clients): string
+    {
+        $executors = array_map(WriteStateRenderer::transactionExpr(...), $clients);
+        return count($executors) === 1 ? $executors[0]
+            : '\\Archetype\\Database\\TransactionScope::sharedWriter(' . implode(', ', $executors) . ')';
+    }
+
+    /** @return list<string> */
+    private function checkCascade(ResultMapIr $map, string $kind): array
+    {
+        $lines = [];
+        foreach ($this->plan->preflight[$map->getId()][$kind] ?? [] as $clients) {
+            $tx = self::writer($clients);
+            $lines[] = "\\Archetype\\Database\\TransactionScope::activeHooks({$tx});";
+        }
+        return $lines;
     }
 
     /** @return array{string[], string[]} */
@@ -46,10 +94,7 @@ final readonly class WriteGraphRenderer
         if ($operation->evictions === []) {
             return [[], []];
         }
-        $collections = new CollectionMutationRenderer(
-            $this->context, $this->access, $this->l2CacheSyncRenderer, $state->scope,
-        );
-        return $collections->renderGraph($map, $operation, $fields);
+        return $state->collections()->renderGraph($map, $operation, $fields);
     }
 
     /** @return list<string> */
@@ -93,7 +138,12 @@ final readonly class WriteGraphRenderer
         if (!$graph->enabled) {
             return $methods;
         }
-        $interface = new WriteGraphInterfaceRenderer($this->context, $this->access, $this->plan);
+        if ($graph->contextual) {
+            $methods[] = $this->policy->validation($this->state(
+                'entity', 'operation', 'fields', 'relation', 'items', 'covered', 'cascade', 'type',
+            ));
+        }
+        $interface = new WriteGraphInterfaceRenderer($this->context, $this->access, $this->plan, $this->policy);
         array_push($methods, ...$interface->render());
         return $methods;
     }
@@ -110,7 +160,6 @@ final readonly class WriteGraphRenderer
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $cacheSyncClient = $operation->client;
 
         $lines = [];
         $captureKey = $insert->capture !== null;
@@ -123,13 +172,20 @@ final readonly class WriteGraphRenderer
         } else {
             $lines = $state->renderWriteIdentity($resultMap, $entityVar);
         }
-        array_push($lines, ...$relations->renderSteps($write, $write->relations->insertBefore));
+        $lines = [...$this->policy->enter($resultMap, 'insert'), ...$lines];
+        $setup = [
+            ...$this->checkCascade($resultMap, 'insert'),
+            ...$relations->renderSteps($write, $write->relations->insertBefore),
+        ];
 
         $snapshot = $this->context->methods($resultMap)->snapshot;
         $captureSnapshot = "\$__writeSnapshot = \$this->{$snapshot}({$entityVar});";
-        if ($operation->snapshot === SnapshotAction::REPLACE && !$insert->snapshotAfter) {
-            $lines[] = $captureSnapshot;
+        $needsSnapshot = $operation->snapshot === SnapshotAction::REPLACE
+            || array_any($operation->steps, static fn(GraphWriteStep $step): bool => $step->checkSnapshot);
+        if ($needsSnapshot && !$insert->snapshotAfter) {
+            $setup[] = $captureSnapshot;
         }
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $setup));
         $call = $this->renderStatementCall($state, $first, $resultMap, $entityVar, $captureKey ? '$__insertResult' : null);
         $lines = array_merge($lines, $call);
 
@@ -150,27 +206,30 @@ final readonly class WriteGraphRenderer
         } else {
             array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
         }
-        if ($insert->snapshotAfter) {
+        if ($needsSnapshot && $insert->snapshotAfter) {
             $lines[] = $captureSnapshot;
         }
-        foreach ($insert->snapshotPatch as $key => $path) {
+        foreach ($needsSnapshot ? $insert->snapshotPatch : [] as $key => $path) {
             $lines[] = '$__writeSnapshot[' . var_export($key, true) . '] = '
                 . $state->renderReadExpr($resultMap, $entityVar, $path) . ';';
         }
+        array_push($lines, ...$this->policy->synchronize($state, $resultMap, $first));
         foreach (array_slice($operation->steps, 1) as $extra) {
             if ($extra->checkSnapshot) {
                 array_push($lines, ...$state->renderNextStatementCheck($resultMap));
             }
             array_push($lines, ...$this->renderStatementCall($state, $extra, $resultMap, $entityVar));
+            array_push($lines, ...$this->policy->synchronize($state, $resultMap, $extra));
             array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
         }
         if ($operation->snapshot === SnapshotAction::REPLACE) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = '    $__tx = ' . $state->transactionExpr($statement->client) . ';';
-            foreach ($state->renderStoredIdentity($resultMap, $cacheSyncClient, insert: true) as $line) {
+            foreach ($state->renderStoredIdentity($resultMap, $operation->client, insert: true) as $line) {
                 $lines[] = '    ' . $line;
             }
             $lines[] = "}";
+        } elseif ($operation->snapshot === SnapshotAction::UNCONFIRMED) {
+            $lines[] = '$this->snapshotStore->recordGraphWrite($entity, $__key, []);';
         }
 
         array_push($lines, ...$relations->renderSteps($write, $write->relations->insertAfter));
@@ -181,7 +240,7 @@ final readonly class WriteGraphRenderer
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): void
+    public function {$methodName}({$entityType} \$entity{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -209,13 +268,17 @@ PHP;
             $lines[] = '    return [];';
             $lines[] = '}';
         }
+        if (isset($this->plan->graph->relationUpdates[$map->getId()])) {
+            array_push($lines, ...$this->policy->enter($map, 'update', $partial));
+        }
+        array_push($lines, ...$this->checkCascade($map, 'update'));
         array_push($lines, ...$relations->renderSteps($write, $owned->updateBefore, $partial));
         if ($partial) {
             $update = $this->context->methods($map)->updateFields;
-            $lines[] = "\$written = \$this->{$update}(\$entity, \$fields);";
+            $lines[] = "\$written = \$this->{$update}(\$entity, \$fields{$this->policy->argument});";
         } elseif ($write->update !== null) {
             $update = $this->context->methods($map)->updateSelf;
-            $lines[] = "\$this->{$update}(\$entity);";
+            $lines[] = "\$this->{$update}(\$entity{$this->policy->argument});";
         }
         array_push($lines, ...$relations->renderSteps($write, $owned->updateAfter, $partial));
         if ($partial) {
@@ -223,7 +286,7 @@ PHP;
         }
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity{$params}): {$return}
+    public function {$methodName}({$entityType} \$entity{$params}{$this->policy->parameter}): {$return}
     {
 {$body}
     }
@@ -263,7 +326,10 @@ PHP;
         $state = $this->state('entity');
         $methodName = $this->context->methods($resultMap)->updateSelf;
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $lines = [WriteStateRenderer::requireLoaded($this->plan->operations[$resultMap->getId()]->fields)];
+        $lines = [
+            ...$this->policy->enter($resultMap, 'update', cascade: false),
+            WriteStateRenderer::requireLoaded($this->plan->operations[$resultMap->getId()]->fields),
+        ];
         $collectionFieldsVar = null;
         if ($operation->collectionMask !== null) {
             $collectionFieldsVar = '$__collectionFields';
@@ -273,14 +339,14 @@ PHP;
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation, $collectionFieldsVar,
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
-        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: false));
+        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation));
         $lines = array_merge($lines, $collectionCacheAction);
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): void
+    public function {$methodName}({$entityType} \$entity{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -299,7 +365,7 @@ PHP;
         if ($operation->partialSnapshot === null) {
             $message = var_export("Partial update requires 'fields' param for {$plan->fullOnlyStatement}.", true);
             return <<<PHP
-    public function {$methodName}({$entityType} \$entity, array \$fields): array
+    public function {$methodName}({$entityType} \$entity, array \$fields{$this->policy->parameter}): array
     {
         throw new \\RuntimeException({$message});
     }
@@ -316,6 +382,7 @@ PHP;
             '    return [];',
             '}',
         ];
+        array_push($lines, ...$this->policy->enter($resultMap, 'update', partial: true, cascade: false));
         array_push($lines, ...$this->updateIdentity($state, $resultMap, $operation));
         if ($versionProperty !== null) {
             $propExpr = var_export($versionProperty, true);
@@ -326,15 +393,15 @@ PHP;
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation, '$fields',
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
-        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: true));
+        array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, $plan));
         $lines = array_merge($lines, $collectionCacheAction);
         $lines[] = 'return $fields;';
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity, array \$fields): array
+    public function {$methodName}({$entityType} \$entity, array \$fields{$this->policy->parameter}): array
     {
 {$body}
     }
@@ -369,7 +436,7 @@ PHP;
             $targetType = '\\' . ltrim($target->getType(), '\\');
             $snapshot = $this->context->methods($target)->snapshot;
             $lines[] = "if (\$entity::class === {$targetType}::class) {";
-            $lines[] = "    return \$this->{$snapshot}(\$entity);";
+            $lines[] = "    return self::{$snapshot}(\$entity);";
             $lines[] = "}";
         }
         if ($properties === []) {
@@ -385,7 +452,7 @@ PHP;
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): array
+    public static function {$methodName}({$entityType} \$entity): array
     {
 {$body}
     }
@@ -400,30 +467,29 @@ PHP;
         $methodName = $this->context->methods($resultMap)->deleteGraph;
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $lines = $state->renderWriteIdentity($resultMap, $entityVar);
-        array_push($lines, ...$relations->renderSteps($write, $write->relations->deleteBefore));
-        $client = $operation->client;
+        $lines = [...$this->policy->enter($resultMap, 'delete'), ...$state->renderWriteIdentity($resultMap, $entityVar)];
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation,
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, [
+            ...$this->checkCascade($resultMap, 'delete'),
+            ...$relations->renderSteps($write, $write->relations->deleteBefore),
+            ...$collectionCacheSetup,
+        ]));
         foreach ($operation->steps as $step) {
             array_push($lines, ...$this->renderStatementCall($state, $step, $resultMap, $entityVar));
             array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
         }
         if ($operation->snapshot === SnapshotAction::EVICT) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
-            foreach ($state->renderIdentityEviction($resultMap, $client) as $line) {
-                $lines[] = '    ' . $line;
-            }
+            $lines[] = '    ' . $state->renderIdentityEviction($resultMap);
             $lines[] = "}";
         }
         array_push($lines, ...$relations->renderSteps($write, $write->relations->deleteAfter), ...$collectionCacheAction);
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): void
+    public function {$methodName}({$entityType} \$entity{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -445,18 +511,28 @@ PHP;
                 $variables[$name] = $entityVar;
                 continue;
             }
-            $expressions[$name] = $source === GraphArgument::FIELDS
-                ? $mask ?? throw new \LogicException('Missing update field mask')
-                : $state->renderReadExpr($resultMap, $entityVar, $source);
+            $expressions[$name] = match ($source) {
+                GraphArgument::FIELDS => $mask ?? throw new \LogicException('Missing update field mask'),
+                GraphArgument::TENANT, GraphArgument::ACTOR => WritePolicyRenderer::value($source),
+                default => $state->renderReadExpr($resultMap, $entityVar, $source),
+            };
         }
         $statement = $this->context->mapping->dml($step->statementId);
         $parameters = $this->context->parameters($statement);
         [$setup, $argsList] = $parameters->graphArguments($state->scope, $variables, $expressions);
         $target = $step->viaMapper ? '$this' : '$this->dataAccess';
         $call = "{$target}->{$step->method}";
+        $expected = $statement->keyInputs !== [] && (!$step->viaMapper
+            || ($statement->helper !== null && isset($this->plan->graphKeys[$statement->id])))
+            ? $state->collections()->expectedKeys($statement, $resultMap, $step->arguments) : '';
         if ($statement->singleRow !== null) {
-            $argsList .= ', ' . $state->updateArguments($statement->singleRow);
+            $argsList .= ', ' . $state->updateArguments($statement->singleRow) . $expected;
             return [...$setup, "\$__affected = {$call}({$argsList})['rowCount'];"];
+        }
+        $argsList .= $expected;
+        if ($step->viaMapper && $statement->confirmGraphRow && $resultMap->getIdProperties() !== []) {
+            $scope = $this->context->executionParameters($statement)->scope();
+            $argsList .= ', ' . substr($scope->local('__confirmRow'), 1) . ': true';
         }
         $assign = $result === null ? '' : "{$result} = ";
         return [...$setup, "{$assign}{$call}({$argsList});"];
@@ -475,8 +551,9 @@ PHP;
         WriteStateRenderer $state,
         ResultMapIr $map,
         WriteOperationPlan $operation,
-        bool $partial,
+        ?UpdateFieldPlan $maskPlan = null,
     ): array {
+        $partial = $maskPlan !== null;
         $lines = [];
         foreach ($operation->steps as $step) {
             $restrict = $partial && $step->restrictPartialMask;
@@ -492,9 +569,22 @@ PHP;
                 $mask = $restrict ? '$__fields' : '$fields';
             }
             array_push($lines, ...$this->renderUpdateStatement($state, $map, $step, $mask));
+            array_push($lines, ...$this->policy->synchronize($state, $map, $step, $partial));
             if ($restrict) {
                 $lines[] = '}';
             }
+        }
+        // Resolve the written fields only after the last step. A grouped assignment must
+        // never enable another branch, even when its target is itself a mask key.
+        $groups = $maskPlan->writtenByField ?? [];
+        if ($groups !== []) {
+            $lines[] = '$__written = array_diff_key($fields, ' . WriteStateRenderer::renderFieldMask($groups) . ');';
+            foreach ($groups as $field => $targets) {
+                $lines[] = 'if (array_key_exists(' . var_export($field, true) . ', $fields)) {';
+                $lines[] = '    $__written += ' . WriteStateRenderer::renderFieldMask($targets) . ';';
+                $lines[] = '}';
+            }
+            $lines[] = '$fields = $__written;';
         }
         return [...$lines, ...$state->renderGraphUpdate($map, $operation, $partial)];
     }
@@ -507,23 +597,31 @@ PHP;
         ?string $mask,
     ): array {
         $optimistic = $step->checkRowCount;
+        $confirm = !$step->viaMapper && $step->policy !== null && $resultMap->getIdProperties() !== [];
         $lines = $this->renderStatementCall(
-            $state, $step, $resultMap, '$entity', $optimistic ? '$__result' : null, $mask,
+            $state, $step, $resultMap, '$entity', $optimistic || $confirm ? '$__result' : null, $mask,
         );
         $statement = $this->context->mapping->dml($step->statementId);
         if ($statement->singleRow !== null) {
             return $lines;
         }
         array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
-        if (!$optimistic) {
+        if (!$optimistic && !$confirm) {
             return $lines;
         }
 
         $suffix = var_export(' in ' . $step->statementId, true);
         $lines[] = '$__count = (int)($__result[\'rowCount\'] ?? 0);';
-        $lines[] = 'if ($__count === 0) {';
-        $lines[] = "    throw new \\Archetype\\Mapper\\OptimisticLockException('Optimistic lock failed for ' . \$entity::class . {$suffix});";
-        $lines[] = '}';
+        if ($optimistic) {
+            $lines[] = 'if ($__count === 0) {';
+            $lines[] = "    throw new \\Archetype\\Mapper\\OptimisticLockException('Optimistic lock failed for ' . \$entity::class . {$suffix});";
+            $lines[] = '}';
+        }
+        if ($confirm) {
+            $lines[] = 'if ($__count !== 1) {';
+            $lines[] = "    throw new \\RuntimeException('Expected one row for {$step->statementId}.');";
+            $lines[] = '}';
+        }
 
         $assignment = $step->version;
         if ($assignment !== null) {

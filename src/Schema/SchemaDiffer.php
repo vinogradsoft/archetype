@@ -12,34 +12,31 @@ final class SchemaDiffer
     /**
      * @param Snapshot $from
      * @param Snapshot $to
-     * @return array{changes: string[], details: array<int,array<string,mixed>>}
+     * @return array{changes:list<string>,details:list<array<string,mixed>>}
      */
     public function diff(array $from, array $to, ?string $driver = null): array
     {
         $drivers = SchemaSnapshot::declaredDrivers($from, $to, $driver);
         $driver = count($drivers) === 1 ? $drivers[0] : null;
-        return $this->describe(TableChanges::between($driver, $from['tables'], $to['tables']));
+        $details = $this->details(TableChanges::between($driver, $from['tables'], $to['tables']));
+        return ['changes' => array_map(self::label(...), $details), 'details' => $details];
     }
 
     /**
-     * @internal
+     * @internal Both structural and SQL diffs use these facts. Only a structural diff needs labels.
      * @param array<string, TableChanges> $tables
-     * @return array{changes:string[],details:array<int,array<string,mixed>>}
+     * @return list<array<string,mixed>>
      */
-    public function describe(array $tables): array
+    public function details(array $tables): array
     {
-        $changes = [];
         $details = [];
-
         foreach ($tables as $table => $change) {
             if ($change->from === null) {
-                $changes[] = "+ table {$table}";
                 $details[] = ['op' => 'add_table', 'table' => $table];
             }
         }
         foreach ($tables as $table => $change) {
             if ($change->to === null) {
-                $changes[] = "- table {$table}";
                 $details[] = ['op' => 'drop_table', 'table' => $table];
             }
         }
@@ -47,110 +44,90 @@ final class SchemaDiffer
             if ($change->from === null || $change->to === null) {
                 continue;
             }
-            $this->diffColumns($table, $change, $changes, $details);
-            $this->diffPrimaryKey($table, $change->from['primaryKey'] ?? [], $change->to['primaryKey'] ?? [], $changes, $details);
+            foreach ($change->addedColumns as $column) {
+                $details[] = ['op' => 'add_column', 'table' => $table, 'column' => $column];
+            }
+            foreach ($change->droppedColumns as $column) {
+                $details[] = ['op' => 'drop_column', 'table' => $table, 'column' => $column];
+            }
+            foreach ($change->alteredColumns as $column => $fields) {
+                foreach ($fields as $field => $_) {
+                    $details[] = [
+                        'op' => 'alter_column', 'table' => $table, 'column' => $column, 'field' => $field,
+                        'from' => $change->from['columns'][$column][$field] ?? null,
+                        'to' => $change->to['columns'][$column][$field] ?? null,
+                    ];
+                }
+            }
+            $fromKey = $change->from['primaryKey'] ?? [];
+            $toKey = $change->to['primaryKey'] ?? [];
+            if ($fromKey !== $toKey) {
+                $details[] = ['op' => 'alter_primary_key', 'table' => $table, 'from' => $fromKey, 'to' => $toKey];
+            }
             foreach ($change->foreignKeys as $name => [$before, $after]) {
                 if ($before !== null) {
-                    $this->describeForeignKey($table, $name, $before, false, $changes, $details);
+                    $details[] = self::foreignKey('drop_fk', $table, $name, $before);
                 }
                 if ($after !== null) {
-                    $this->describeForeignKey($table, $name, $after, true, $changes, $details);
+                    $details[] = self::foreignKey('add_fk', $table, $name, $after);
                 }
             }
             foreach ($change->indexes as $name => [$before, $after]) {
                 if ($before === null) {
-                    $changes[] = "+ index {$table}.{$name}";
                     $details[] = ['op' => 'add_index', 'table' => $table, 'index' => $name, 'def' => $after];
                 } elseif ($after === null) {
-                    $changes[] = "- index {$table}.{$name}";
                     $details[] = ['op' => 'drop_index', 'table' => $table, 'index' => $name, 'def' => $before];
                 } else {
-                    $changes[] = "~ index {$table}.{$name}";
                     $details[] = [
-                        'op' => 'alter_index',
-                        'table' => $table,
-                        'index' => $name,
-                        'from' => $before,
-                        'to' => $after,
+                        'op' => 'alter_index', 'table' => $table, 'index' => $name,
+                        'from' => $before, 'to' => $after,
                     ];
                 }
             }
         }
-
-        return ['changes' => $changes, 'details' => $details];
-    }
-
-    /**
-     * @param string[] $changes
-     * @param array<int,array<string,mixed>> $details
-     */
-    private function diffColumns(string $table, TableChanges $change, array &$changes, array &$details): void
-    {
-        foreach ($change->addedColumns as $col) {
-            $changes[] = "+ column {$table}.{$col}";
-            $details[] = ['op' => 'add_column', 'table' => $table, 'column' => $col];
-        }
-        foreach ($change->droppedColumns as $col) {
-            $changes[] = "- column {$table}.{$col}";
-            $details[] = ['op' => 'drop_column', 'table' => $table, 'column' => $col];
-        }
-        foreach ($change->alteredColumns as $col => $fields) {
-            $a = $change->from['columns'][$col];
-            $b = $change->to['columns'][$col];
-            if (isset($fields['type'])) {
-                $changes[] = "~ column {$table}.{$col} type: {$a['type']} -> {$b['type']}";
-                $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'type', 'from' => $a['type'], 'to' => $b['type']];
-            }
-            if (isset($fields['nullable'])) {
-                $changes[] = "~ column {$table}.{$col} nullable: " . ($a['nullable'] ? 'true' : 'false') . ' -> ' . ($b['nullable'] ? 'true' : 'false');
-                $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'nullable', 'from' => $a['nullable'], 'to' => $b['nullable']];
-            }
-            if (isset($fields['default'])) {
-                $oldDefault = $a['default'] ?? null;
-                $newDefault = $b['default'] ?? null;
-                $fromDef = $oldDefault === null ? 'NULL' : (string)$oldDefault;
-                $toDef = $newDefault === null ? 'NULL' : (string)$newDefault;
-                $changes[] = "~ column {$table}.{$col} default: {$fromDef} -> {$toDef}";
-                $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'default', 'from' => $oldDefault, 'to' => $newDefault];
-            }
-        }
-    }
-
-    /**
-     * @param string[] $from
-     * @param string[] $to
-     * @param string[] $changes
-     * @param array<int,array<string,mixed>> $details
-     */
-    private function diffPrimaryKey(string $table, array $from, array $to, array &$changes, array &$details): void
-    {
-        if ($from !== $to) {
-            $fromKey = json_encode($from, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-            $toKey = json_encode($to, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-            $changes[] = "~ primary key {$table}: {$fromKey} -> {$toKey}";
-            $details[] = ['op' => 'alter_primary_key', 'table' => $table, 'from' => $from, 'to' => $to];
-        }
+        return $details;
     }
 
     /**
      * @param ForeignKeyDefinition $fk
-     * @param string[] $changes
-     * @param array<int,array<string,mixed>> $details
+     * @return array<string,mixed>
      */
-    private function describeForeignKey(
-        string $table,
-        string $name,
-        array $fk,
-        bool $added,
-        array &$changes,
-        array &$details,
-    ): void {
+    private static function foreignKey(string $op, string $table, string $name, array $fk): array
+    {
         $label = implode(',', $fk['columns']) . ' -> ' . $fk['refTable'] . '(' . implode(',', $fk['refColumns']) . ')';
-        $changes[] = ($added ? '+' : '-') . " foreign key {$table}.{$name}: {$label}";
-        $details[] = [
-            'op' => $added ? 'add_fk' : 'drop_fk',
-            'table' => $table,
+        return [
+            'op' => $op, 'table' => $table,
             'fk' => ['name' => $name, 'label' => $label] + $fk + ['onUpdate' => null, 'onDelete' => null],
         ];
+    }
+
+    /** @param array<string,mixed> $detail */
+    private static function label(array $detail): string
+    {
+        $table = $detail['table'];
+        return match ($detail['op']) {
+            'add_table' => "+ table {$table}",
+            'drop_table' => "- table {$table}",
+            'add_column' => "+ column {$table}.{$detail['column']}",
+            'drop_column' => "- column {$table}.{$detail['column']}",
+            'alter_column' => "~ column {$table}.{$detail['column']} {$detail['field']}: "
+                . self::value($detail['from']) . ' -> ' . self::value($detail['to']),
+            'alter_primary_key' => "~ primary key {$table}: " . self::value($detail['from']) . ' -> ' . self::value($detail['to']),
+            'add_fk', 'drop_fk' => ($detail['op'] === 'add_fk' ? '+' : '-')
+                . " foreign key {$table}.{$detail['fk']['name']}: {$detail['fk']['label']}",
+            'add_index' => "+ index {$table}.{$detail['index']}",
+            'drop_index' => "- index {$table}.{$detail['index']}",
+            'alter_index' => "~ index {$table}.{$detail['index']}",
+            default => throw new \LogicException('Unknown schema change.'),
+        };
+    }
+
+    private static function value(mixed $value): string
+    {
+        return match (true) {
+            $value === null => 'NULL',
+            is_string($value) => $value,
+            default => json_encode($value['literal'] ?? $value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        };
     }
 }

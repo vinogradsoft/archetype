@@ -15,6 +15,7 @@ use Archetype\Codegen\Ir\UpdateOptionsIr;
 use Archetype\Codegen\Ir\WriteOptionsIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlIdentifiers;
 use Archetype\Util\Identifier;
 use DOMElement;
 
@@ -230,21 +231,25 @@ final class StatementBuilder
         foreach ([
             [$insert ? $mapper->getAuditCreatedAtColumn() : null, 'CURRENT_TIMESTAMP'],
             [$mapper->getAuditUpdatedAtColumn(), 'CURRENT_TIMESTAMP'],
-            [$insert ? $mapper->getAuditCreatedByColumn() : null, ':' . $actor],
+            // UPDATE must preserve the creator, even if the mapper has no INSERT.
+            [$mapper->getAuditCreatedByColumn(), $insert ? ':' . $actor : null],
             [$mapper->getAuditUpdatedByColumn(), ':' . $actor],
-            [$insert ? $tenantColumn : null, ':' . $tenant],
+            // UPDATE uses the tenant as a predicate only. An audit assignment must never target it.
+            [$tenantColumn, $insert ? ':' . $tenant : null],
         ] as [$column, $expression]) {
             if ($column === null) {
                 continue;
             }
             // Target columns are unqualified in INSERT lists and SET assignments.
-            $column = str_contains($column, '.') ? explode('.', $column, 2)[1] : $column;
+            $column = SqlIdentifiers::unqualifiedColumn($column);
             $key = strtolower($column);
             if (isset($seen[$key])) {
                 throw new MappingException("Duplicate policy column '{$column}' in '{$id}'");
             }
             $seen[$key] = true;
-            $values[$column] = $expression;
+            if ($expression !== null) {
+                $values[$column] = $expression;
+            }
         }
         $usesActor = $mapper->getAuditUpdatedByColumn() !== null || ($insert && $mapper->getAuditCreatedByColumn() !== null);
         return [$values, $usesActor ? $actor : null];

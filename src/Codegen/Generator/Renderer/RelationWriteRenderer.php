@@ -8,6 +8,7 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Planning\CascadeGuard;
+use Archetype\Codegen\Planning\GraphArgument;
 use Archetype\Codegen\Planning\LinkAction;
 use Archetype\Codegen\Planning\LinkUpdateStep;
 use Archetype\Codegen\Planning\MapWritePlan;
@@ -28,6 +29,7 @@ final readonly class RelationWriteRenderer
         private GeneratorContext $context,
         private MappedStateRenderer $access,
         private WriteStateRenderer $state,
+        private WritePolicyRenderer $policy,
     ) {}
 
     /**
@@ -81,11 +83,13 @@ final readonly class RelationWriteRenderer
         $insert = $step->snapshot === SnapshotAction::REPLACE;
         $merge = $step->snapshot === SnapshotAction::MERGE;
         $save = $insert || $merge;
+        $columns = $statement->trackedBulk->graphIds[$target->getId()] ?? [];
         $lines = [
             '$__writeChunk = function (array $__items): void {',
             '    $__prepared = [];',
+            ...($columns === [] ? [] : ['    $__bulkKeys = [];']),
             '    foreach ($__items as $entity) {',
-            ...$this->renderChildGuard($step->relation, $step->target, '$entity', '        '),
+            ...$this->policy->renderChildGuard($step->relation, $step->target, '$entity', '        '),
         ];
         $state = $this->state->forClosure('__items');
         $prepare = $state->renderWriteIdentity($target, '$entity', forUpdate: $merge);
@@ -114,24 +118,69 @@ final readonly class RelationWriteRenderer
             $lines[] = "            throw new \\RuntimeException('Duplicate child identifier for {$id}');";
             $lines[] = '        }';
         }
-        $lines[] = "        \$__prepared[\$__key] = [{$tuple}];";
-        $lines[] = '    }';
-        $lines[] = "    \$this->{$method}(\$__items);";
-        $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
-        $lines[] = "    foreach (\$__prepared as [{$tuple}]) {";
-        $sync = $save
-            ? array_merge(
-                $state->renderWriteKeyCheck($target),
-                $state->renderStoredIdentity(
-                    $target, $client, $insert,
-                    $step->mask === null ? 'null' : WriteStateRenderer::renderFieldMask($step->mask),
-                ),
-            )
-            : $state->renderIdentityEviction($target, $client);
-        foreach ($sync as $line) {
-            $lines[] = '        ' . $line;
+        foreach ($columns as $part => $slot) {
+            $lines[] = "        \$__bulkKeys[{$slot}][] = \$__keyPart{$part};";
         }
+        // Repeated DELETE inputs still occupy separate SQL positions.
+        $bulk = $statement->trackedBulk !== null;
+        $offset = $bulk && !$step->checkDuplicateIds ? '' : '$__key';
+        $value = $bulk && !$save ? '$__key' : "[{$tuple}]";
+        $lines[] = "        \$__prepared[{$offset}] = {$value};";
         $lines[] = '    }';
+        $executor = WriteStateRenderer::transactionExpr($client);
+        $pad = '    ';
+        if ($bulk) {
+            $type = $this->context->identityTypeLiteral($target);
+            $keys = $save ? 'array_column($__prepared, 0)' : 'array_values($__prepared)';
+            $lines[] = "    \$__tx = {$executor};";
+            $lines[] = "    \$__invalidate = \$this->context->prepareBatchInvalidation({$type}, {$keys}, \$__tx);";
+            $lines[] = '    $__written = [];';
+            $lines[] = '    try {';
+            $arguments = $columns === [] ? '' : ', $__bulkKeys';
+            $lines[] = "        \$this->{$method}(\$__items, \$__written{$arguments});";
+            if ($save) {
+                if ($target->hasCache()) {
+                    $lines[] = '        $__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);';
+                }
+                $lines[] = '        $__position = 0;';
+            }
+            $pad .= '    ';
+        } else {
+            foreach ($state->prepareWrite($executor, $save && $target->hasCache()) as $line) {
+                $lines[] = '    ' . $line;
+            }
+            $lines[] = "    \$this->{$method}(\$__items);";
+        }
+        if (!$bulk || $save) {
+            $lines[] = "{$pad}foreach (\$__prepared as [{$tuple}]) {";
+            if ($bulk) {
+                $lines[] = '            if (!isset($__written[$__position++])) {';
+                $lines[] = '                continue;';
+                $lines[] = '            }';
+            }
+            $sync = $save
+                ? array_merge(
+                    $state->renderWriteKeyCheck($target),
+                    $state->renderStoredIdentity(
+                        $target, $client, $insert,
+                        $step->mask === null ? 'null' : WriteStateRenderer::renderFieldMask($step->mask),
+                    ),
+                )
+                : [$state->renderIdentityEviction($target)];
+            foreach ($sync as $line) {
+                $lines[] = $pad . '    ' . $line;
+            }
+            $lines[] = $pad . '}';
+        }
+        if ($bulk) {
+            if ($save) {
+                // A confirmed snapshot supersedes the failure-path invalidation.
+                $lines[] = '        $__written = [];';
+            }
+            $lines[] = '    } finally {';
+            $lines[] = '        $__invalidate($__written);';
+            $lines[] = '    }';
+        }
         $lines[] = '};';
         return array_merge($lines, $this->renderBatchChunkCall($items, '$__writeChunk', $step->chunkSize, $counter));
     }
@@ -143,7 +192,12 @@ final readonly class RelationWriteRenderer
         if ($step instanceof OwnedBatchWriteStep) {
             $lines = $this->renderOwnedBatch($step, '$items', 1);
         } else {
-            $lines = [];
+            $lines = !$this->context->mapping->writes->graph->policies ? [] : [
+                ...$this->policy->initialize(),
+                '$write->assertSession($this->context);',
+                '$items = $collections->read($write, $items, snapshot: true);',
+                ...$this->policy->orphanChecks(),
+            ];
             $lines[] = "foreach (\$items as \$item) {";
             $lines[] = "    if (\$item === null) {";
             $lines[] = "        continue;";
@@ -154,7 +208,7 @@ final readonly class RelationWriteRenderer
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}(iterable \$items): void
+    public function {$methodName}(iterable \$items{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -170,12 +224,13 @@ PHP;
         $ownerVar = '$owner';
 
         $lines = array_merge(
+            $this->policy->enter($ownerMap, 'byOwner', relation: $step->relation->getProperty()),
             $this->state->renderWriteIdentity($ownerMap, $ownerVar),
             $this->renderRelationStatementLoop($ownerMap, $step, $ownerVar, 1)
         );
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$ownerType} \$owner): void
+    public function {$methodName}({$ownerType} \$owner{$this->policy->parameter}): void
     {
 {$body}
     }
@@ -213,6 +268,7 @@ PHP;
             $relation = $step->relation;
             $relVar = $this->state->scope->fresh('__rel' . $counter);
             $read = $this->state->renderReadExpr($owner, '$entity', $relation->getProperty());
+            $read = $this->policy->input($relation, $read);
             $lines[] = "{$relVar} = {$read};";
             if ($step instanceof OwnedBatchWriteStep) {
                 array_push($lines, ...$this->renderOwnedBatch($step, $relVar, $counter));
@@ -238,35 +294,10 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderChildGuard(
-        RelationMapIr $relation,
-        RelationWriteTarget $target,
-        string $child,
-        string $pad = '',
-    ): array {
-        $types = array_map(static fn(string $type): string => '\\' . $type . '::class', $target->types);
-        $invalid = count($types) === 1
-            ? "{$child}::class !== {$types[0]}"
-            : "!in_array({$child}::class, [" . implode(', ', $types) . '], true)';
-        $lines = [];
-        $branch = 'if';
-        if ($target->lazyKey !== null) {
-            $proxy = '\\' . $this->context->mapping->lazy[$target->lazyKey]->proxyClass;
-            $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
-            $lines[] = "{$pad}    {$child}->__lazyLoad();";
-            $branch = '} elseif';
-        }
-        $lines[] = "{$pad}{$branch} (!is_object({$child}) || {$invalid}) {";
-        $lines[] = "{$pad}    throw new \\UnexpectedValueException('Invalid child for {$relation->getProperty()}');";
-        $lines[] = "{$pad}}";
-        return $lines;
-    }
-
-    /** @return list<string> */
     private function renderChildWrite(OwnedChildWriteStep $step, string $child, string $pad): array
     {
-        $lines = $this->renderChildGuard($step->relation, $step->target, $child, $pad);
-        $lines[] = "{$pad}\$this->{$step->method}({$child});";
+        $lines = $this->policy->renderChildGuard($step->relation, $step->target, $child, $pad);
+        $lines[] = "{$pad}\$this->{$step->method}({$child}{$this->policy->argument});";
         return $lines;
     }
 
@@ -280,9 +311,10 @@ PHP;
             $property = $operation->relation->getProperty();
             $required = WriteStateRenderer::renderFieldMask([$property => true]);
             $read = $this->state->renderReadExpr($map, '$entity', $property);
+            $read = $this->policy->input($operation->relation, $read);
             return [
                 "\$this->snapshotStore->requireLoaded(\$entity, {$required});",
-                ...$this->renderReplacementInput($operation->relation, $target, $read, $input),
+                ...$this->renderReplacementInput($operation, $target, $read, $input),
             ];
         }
         return $this->renderRelationStatementLoop(
@@ -292,11 +324,12 @@ PHP;
 
     /** @return list<string> */
     private function renderReplacementInput(
-        RelationMapIr $relation,
+        RelationWriteStep $step,
         RelationWriteTarget $target,
         string $read,
         string $input
     ): array {
+        $relation = $step->relation;
         $collection = $relation->getKind() === RelationMapIr::KIND_COLLECTION;
         $property = $relation->getProperty();
         $lines = ["{$input} = [];"];
@@ -311,6 +344,12 @@ PHP;
         }
         foreach ($this->renderRelationTarget($relation, $target, '$__child') as $line) {
             $lines[] = '    ' . $line;
+        }
+        // A single association may return a different object than the one seen at graph entry.
+        if (!$collection) {
+            foreach ($this->policy->childTenants($this->state, $step, '$__child') as $line) {
+                $lines[] = '    ' . $line;
+            }
         }
         $keyed = $target->map->getIdProperties() !== [];
         $lines[] = "    {$input}[] = " . ($keyed ? '[$__child, $__childKey];' : '$__child;');
@@ -342,7 +381,7 @@ PHP;
         RelationWriteTarget $target,
         string $child
     ): array {
-        $lines = $this->renderChildGuard($relation, $target, $child);
+        $lines = $this->policy->renderChildGuard($relation, $target, $child);
         $property = $relation->getProperty();
         if ($target->map->getIdProperties() !== []) {
             $identity = $this->context->identityTypeLiteral($target->map);
@@ -379,11 +418,13 @@ PHP;
         $relation = $step->relation;
         $target = $step->target?->map;
         $client = $this->context->mapping->dml($step->statementId)->client;
+        $prepare = $step->snapshot === SnapshotAction::NONE ? [] : $this->state->prepareWrite(
+            WriteStateRenderer::transactionExpr($client), false, '__relationTx',
+        );
         if (!$step->needsChild) {
-            $lines = $this->renderRelationStatementCall($step, $ownerMap, $ownerVar);
+            $lines = [...$prepare, ...$this->renderRelationStatementCall($step, $ownerMap, $ownerVar)];
             if ($step->snapshot === SnapshotAction::EVICT_TYPE) {
-                $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
-                array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
+                $lines[] = $this->state->renderIdentityEviction($target, 'null', '$__relationTx');
             }
             return $lines;
         }
@@ -407,7 +448,8 @@ PHP;
             $lines[] = "foreach ({$input} as {$item}) {";
         } else {
             $call = $this->renderRelationTarget($relation, $step->target, $childVar);
-            $lines[] = $relVar . ' = ' . $this->state->renderReadExpr($ownerMap, $ownerVar, $relation->getProperty()) . ';';
+            $read = $this->state->renderReadExpr($ownerMap, $ownerVar, $relation->getProperty());
+            $lines[] = $relVar . ' = ' . $this->policy->input($relation, $read) . ';';
             if ($single) {
                 $lines[] = "if ({$relVar} !== null) {";
             } else {
@@ -418,11 +460,10 @@ PHP;
                 $lines[] = '        }';
             }
         }
-        array_push($call, ...$perChild);
+        array_push($call, ...$this->policy->childTenants($this->state, $step, $childVar), ...$perChild, ...$prepare);
         $call[] = "\$this->{$method}({$argsList});";
         if ($step->snapshot === SnapshotAction::EVICT) {
-            $call[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
-            array_push($call, ...$this->state->renderIdentityEviction($target, $client, '$__childKey'));
+            $call[] = $this->state->renderIdentityEviction($target, '$__childKey', '$__relationTx');
         }
         array_push($call, ...$this->state->renderWriteKeyCheck($ownerMap));
         $nested = !$single && $input === null;
@@ -456,7 +497,12 @@ PHP;
         int $counter = 0,
     ): array {
         $setup = $variables = $expressions = [];
-        foreach ($step->arguments as $name => ['child' => $child, 'property' => $property]) {
+        foreach ($step->arguments as $name => $argument) {
+            if ($argument instanceof GraphArgument) {
+                $expressions[$name] = WritePolicyRenderer::value($argument);
+                continue;
+            }
+            ['child' => $child, 'property' => $property] = $argument;
             $map = $child ? $step->target->map : $owner;
             $object = $child ? $childVar : $ownerVar;
             $value = $property === null ? $object : $this->state->renderReadExpr($map, $object, $property);

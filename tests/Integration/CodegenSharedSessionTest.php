@@ -9,6 +9,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
@@ -31,10 +32,50 @@ final class DirectoryOrder
     public DirectoryUser $user;
 }
 
+final class DirectoryEntry
+{
+    public string $address = '';
+    public ?string $nickname;
+    public ?string $note;
+
+    public function __construct(public int $id, private string $name)
+    {
+        $this->address = 'Not loaded';
+        $this->note = null;
+    }
+
+    public function displayName(): string
+    {
+        return strtoupper($this->name);
+    }
+
+    public function rename(string $name): void
+    {
+        $this->name = $name;
+    }
+}
+
+interface EntryQueries
+{
+    public function read(int $id): DirectoryEntry;
+}
+
+interface DynamicDirectoryQueries
+{
+    public function lookup(int $id): \stdClass;
+}
+
 interface OrderQueries
 {
     public function read(int $id): DirectoryOrder;
     public function removeUser(int $id): int;
+}
+
+interface OrderMaintenance
+{
+    public function readOrder(int $id): DirectoryOrder;
+    public function readUser(int $id): DirectoryUser;
+    public function deleteUser(DirectoryUser $user): int;
 }
 
 interface DirectoryQueries
@@ -73,6 +114,25 @@ interface StockQueries
     public function save(StockLine $line): int;
 }
 
+final class IndexedRecord
+{
+    public string $id;
+    public string $part = '';
+    public string $label;
+}
+
+interface SingleIndex
+{
+    public function find(string $id): IndexedRecord;
+    public function save(IndexedRecord $row): int;
+}
+
+interface PairIndex
+{
+    public function find(string $id, string $part): IndexedRecord;
+    public function save(IndexedRecord $row): int;
+}
+
 final class CodegenSharedSessionTest extends TestCase
 {
     private PdoClient $db;
@@ -84,6 +144,39 @@ final class CodegenSharedSessionTest extends TestCase
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $fields = '<id property="id" column="id" cast="int"/><result property="name" column="name"/>';
+        foreach (['DynamicNames', 'DynamicDirectory'] as $prefix) {
+            $extra = $prefix === 'DynamicDirectory' ? '<result property="address" column="address"/>' : '';
+            GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+                <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\DynamicDirectoryQueries">
+                  <resultMap id="User" type="stdClass">{$fields}{$extra}</resultMap>
+                  <select id="lookup" resultMap="User">SELECT * FROM users WHERE id=#{id}</select>
+                </mapper>
+                XML)));
+        }
+        foreach (['NarrowEntry', 'FullEntry'] as $prefix) {
+            $access = $prefix === 'NarrowEntry' ? 'readAccess="getter" getter="displayName"' : '';
+            $extra = $prefix === 'FullEntry' ? '<result property="address" column="address"/>
+                    <result property="nickname" column="nickname"/><result property="note" column="note"/>' : '';
+            GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+                <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\EntryQueries">
+                  <resultMap id="Entry" type="Test\Integration\DirectoryEntry" constructor="auto">
+                    <id property="id" column="id" cast="int"/>
+                    <result property="name" column="name" {$access}/>
+                    {$extra}
+                  </resultMap>
+                  <select id="read" resultMap="Entry">SELECT *, name AS nickname, name AS note FROM users WHERE id=#{id}</select>
+                </mapper>
+                XML)));
+        }
+        GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+            <mapper namespace="Test\Integration" classPrefix="EntryNote" interface="Test\Integration\EntryQueries">
+              <resultMap id="Entry" type="Test\Integration\DirectoryEntry">
+                <id property="id" column="id" cast="int"/>
+                <result property="note" column="note"/>
+              </resultMap>
+              <select id="read" resultMap="Entry">SELECT id, address AS note FROM users WHERE id=#{id}</select>
+            </mapper>
+            XML)));
         foreach (['PartialOrder', 'FullOrder'] as $prefix) {
             $full = $prefix === 'FullOrder';
             $address = $full ? '<result property="address" column="address"/>' : '';
@@ -103,6 +196,17 @@ final class CodegenSharedSessionTest extends TestCase
                 </mapper>
                 XML)));
         }
+        GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+            <mapper namespace="Test\Integration" classPrefix="OrderMaintenance" interface="Test\Integration\OrderMaintenance">
+              <resultMap id="User" type="Test\Integration\DirectoryUser" delete="deleteUser">{$fields}</resultMap>
+              <resultMap id="Order" type="Test\Integration\DirectoryOrder">
+                <id property="id" column="id" cast="int"/>
+              </resultMap>
+              <select id="readOrder" resultMap="Order">SELECT id FROM orders WHERE id=#{id}</select>
+              <select id="readUser" resultMap="User">SELECT id, name FROM users WHERE id=#{id}</select>
+              <delete id="deleteUser">DELETE FROM users WHERE id=#{user.id}</delete>
+            </mapper>
+            XML)));
         GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
             <mapper namespace="Test\Integration" classPrefix="DirectoryEdits">
               <resultMap id="User" type="Test\Integration\DirectoryUser" update="save">
@@ -167,6 +271,333 @@ final class CodegenSharedSessionTest extends TestCase
         $work->flush();
         self::assertSame(['select', 'update'], $calls);
         self::assertSame(['name' => 'Grace', 'address' => 'First Street'], $this->db->select('SELECT name,address FROM users')[0]);
+    }
+
+    public static function joinedEdits(): iterable
+    {
+        yield 'loaded field' => ['name', 'Grace'];
+        yield 'field known only to the other mapper' => ['address', 'New address'];
+    }
+
+    /** @dataProvider joinedEdits */
+    public function testEditedJoinedObjectRequiresARegisteredWriter(string $field, string $value): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $registry = new MapperRegistry([DirectoryOrder::class => $orders], $this->context);
+        $other = new UnitOfWork($registry, $this->db->getTransactionManager());
+        $user = $orders->read(11)->user;
+        $other->flush();
+        $user->{$field} = $value;
+        try {
+            $other->flush();
+            self::fail('An edited user was silently ignored.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString(DirectoryUser::class, $error->getMessage());
+            self::assertStringContainsString('not registered', $error->getMessage());
+        }
+        self::assertSame(['name' => 'Ada', 'address' => 'First Street'], $this->db->select('SELECT name,address FROM users')[0]);
+        self::assertSame($user, $users->lookup(1));
+        $work->flush();
+        self::assertSame($value, $this->db->select('SELECT name,address FROM users')[0][$field]);
+        $other->flush();
+    }
+
+    public function testAReadOnlyMapperCannotSilentlyAcceptChangedRows(): void
+    {
+        [$orders] = $this->mappers();
+        $registry = new MapperRegistry([DirectoryUser::class => $orders], $this->context);
+        $work = new UnitOfWork($registry, $this->db->getTransactionManager());
+        $user = $orders->read(11)->user;
+        $work->flush();
+        $user->name = 'Grace';
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('does not implement WriteGraphMapper');
+        $work->flush();
+    }
+
+    public function testMissingWriterComparesTheOriginalGetterAndIgnoresConstructorDefaults(): void
+    {
+        $reader = NarrowEntryRegistry::create($this->clients, $this->context);
+        $entry = $reader->read(1);
+        self::assertSame('Not loaded', $entry->address);
+        $work = new UnitOfWork(new MapperRegistry([], $this->context), $this->db->getTransactionManager());
+        $work->flush();
+        $full = FullEntryRegistry::create($this->clients, $this->context);
+        self::assertSame($entry, $full->read(1));
+        self::assertSame('First Street', $entry->address);
+        $work->flush();
+        $entry->rename('Grace');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(DirectoryEntry::class);
+        $work->flush();
+    }
+
+    public function testAssigningNullToAnUninitializedScalarSurvivesAWiderRead(): void
+    {
+        $entry = NarrowEntryRegistry::create($this->clients, $this->context)->read(1);
+        $entry->nickname = null;
+        $full = FullEntryRegistry::create($this->clients, $this->context);
+        self::assertSame($entry, $full->read(1));
+        self::assertNull($entry->nickname);
+        self::assertSame('Ada', $entry->note);
+        self::assertSame('Ada', $this->context->snapshotMap->get(DirectoryEntry::class, '1')['nickname']);
+    }
+
+    public function testDynamicPropertiesAreCheckedOnEachInstance(): void
+    {
+        $this->db->insert("INSERT INTO users VALUES (2, 'Mary', 'Second Street')");
+        $names = DynamicNamesRegistry::create($this->clients, $this->context);
+        $directory = DynamicDirectoryRegistry::create($this->clients, $this->context);
+        $first = $names->lookup(1);
+        $second = $names->lookup(2);
+        $first->address = 'New address';
+        self::assertSame('New address', $directory->lookup(1)->address);
+        self::assertSame('First Street', $this->context->snapshotMap->get(\stdClass::class, '1')['address']);
+        self::assertSame($second, $directory->lookup(2));
+        self::assertSame('Second Street', $second->address);
+    }
+
+    public function testReadingIndependentFieldsKeepsTheOriginalSnapshotGetter(): void
+    {
+        $entry = NarrowEntryRegistry::create($this->clients, $this->context)->read(1);
+        $notes = EntryNoteRegistry::create($this->clients, $this->context);
+        self::assertSame($entry, $notes->read(1));
+        self::assertSame('First Street', $entry->note);
+        $work = new UnitOfWork(new MapperRegistry([], $this->context), $this->db->getTransactionManager());
+        $work->flush();
+        $entry->rename('Grace');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(DirectoryEntry::class);
+        $work->flush();
+    }
+
+    public function testAManagedObjectWithoutASnapshotStillRequiresAWriter(): void
+    {
+        [, $users] = $this->mappers();
+        $user = $users->lookup(1);
+        $this->context->snapshotMap->clear();
+        $user->name = 'Grace';
+        $work = new UnitOfWork(new MapperRegistry([], $this->context), $this->db->getTransactionManager());
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(DirectoryUser::class);
+        $work->flush();
+    }
+
+    public function testWiderReadComparesAPendingEditToTheActualDatabaseValue(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $user->address = 'Changed';
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('Changed', $user->address);
+        self::assertSame('First Street', $this->context->snapshotMap->get(DirectoryUser::class, '1')['address']);
+        $user->address = '';
+        $work->flush();
+        self::assertSame('', $this->db->select('SELECT address FROM users')[0]['address']);
+    }
+
+    /** @group security */
+    public function testReattachedObjectKeepsAnEditAfterClearingManagedState(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        $work->clearManagedState();
+        self::assertSame([], $this->context->snapshotMap->loadedProperties($user));
+        $work->attach($user);
+        $user->address = 'New address';
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('New address', $user->address);
+        $work->flush();
+        self::assertSame('New address', $this->db->select('SELECT address FROM users')[0]['address']);
+    }
+
+    /** @group security */
+    public function testReattachingAPartialObjectDoesNotAuthorizeWritingItsDefaults(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $work->clearManagedState();
+        $updates = [];
+        $this->db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$updates): void {
+            if ($kind === 'update') {
+                $updates[] = array_values($bindings);
+            }
+        });
+        foreach (['detached', 'attached', 'flush'] as $step) {
+            if ($step === 'attached') {
+                $work->attach($user);
+                $user->name = 'Grace';
+            }
+            try {
+                $step === 'flush' ? $work->flush() : $users->save($user);
+                self::fail("An unread address cannot be written during {$step}.");
+            } catch (\LogicException $error) {
+                self::assertStringContainsString('address', $error->getMessage());
+            }
+            self::assertSame([], $updates);
+        }
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('Grace', $user->name);
+        self::assertSame('First Street', $user->address);
+        $work->flush();
+        $work->flush();
+        self::assertSame([['Grace', 'First Street', 1]], $updates);
+        self::assertSame(['name' => 'Grace', 'address' => 'First Street'], $this->db->select('SELECT name,address FROM users')[0]);
+    }
+
+    public static function editsOutsideProjection(): iterable
+    {
+        yield 'automatic detection' => [false, false];
+        yield 'wider read' => [false, true];
+        yield 'reattached automatic detection' => [true, false];
+        yield 'reattached wider read' => [true, true];
+    }
+
+    /** @dataProvider editsOutsideProjection */
+    public function testAnEditOutsideTheProjectionSurvivesUntilWritten(bool $reattach, bool $read): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        if ($reattach) {
+            $work->clearManagedState();
+            self::assertSame($user, $work->merge($user));
+        }
+        $updates = 0;
+        $this->db->setLogger(static function (string $kind) use (&$updates): void {
+            if ($kind === 'update') {
+                ++$updates;
+            }
+        });
+        $work->flush();
+        self::assertSame(0, $updates);
+        $user->address = 'New address';
+        if ($read) {
+            self::assertSame($user, $users->lookup(1));
+            self::assertSame('New address', $user->address);
+        }
+        $work->flush();
+        $work->flush();
+        self::assertSame(1, $updates);
+        self::assertSame('New address', $this->db->select('SELECT address FROM users')[0]['address']);
+        $user->address = '';
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('', $user->address);
+        $work->flush();
+        self::assertSame(2, $updates);
+        self::assertSame('', $this->db->select('SELECT address FROM users')[0]['address']);
+    }
+
+    public function testCompletingAReattachedProjectionDoesNotTurnAnUnchangedValueIntoAnEdit(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $work->clearManagedState();
+        $work->attach($user);
+        $calls = [];
+        $this->db->setLogger(static function (string $kind) use (&$calls): void {
+            $calls[] = $kind;
+        });
+        self::assertSame($user, $users->lookup(1));
+        self::assertSame('First Street', $user->address);
+        $work->flush();
+        self::assertSame(['select'], $calls);
+    }
+
+    public function testRollbackRestoresTheProjectionAndLeavesTheNewAddressPending(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $user->address = 'New address';
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $tx->beginTransaction();
+        $users->save($user);
+        self::assertTrue($this->context->snapshotMap->covers($user, ['address' => true]));
+        $tx->rollBack();
+        $tx->commit();
+
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        self::assertSame('First Street', $this->db->select('SELECT address FROM users')[0]['address']);
+        $work->flush();
+        self::assertSame('New address', $this->db->select('SELECT address FROM users')[0]['address']);
+    }
+
+    public function testClearingTheSessionCannotConfirmAnAddressWrittenInARolledBackTransaction(): void
+    {
+        [$orders, $users, $work] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $user->address = 'New address';
+        $users->save($user);
+        $work->clearManagedState();
+        $tx->rollBack();
+
+        $user->address = '';
+        $work->attach($user);
+        $user->name = 'Grace';
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        self::assertSame($user, $users->lookup(1));
+        $work->flush();
+        self::assertSame(['name' => 'Grace', 'address' => 'First Street'], $this->db->select('SELECT name,address FROM users')[0]);
+    }
+
+    /** @group security */
+    public function testClearingSnapshotsAloneCannotPromoteAPartialObjectToAFullyLoadedOne(): void
+    {
+        [$orders, $users] = $this->mappers();
+        $user = $orders->read(11)->user;
+        $this->context->snapshotMap->clear();
+        self::assertFalse($this->context->snapshotMap->covers($user, ['address' => true]));
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('address');
+        $users->save($user);
+    }
+
+    /** @group security */
+    public function testSnapshotClearDuringDeleteKeepsTheProjectionAfterRollback(): void
+    {
+        [, $users, $work] = $this->mappers();
+        $maintenance = OrderMaintenanceRegistry::create($this->clients, $this->context);
+        $work->clearManagedState();
+        $user = $maintenance->readUser(1);
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $maintenance->deleteGraph($user);
+        self::assertSame([], $this->context->identityMap->getAll());
+        $this->context->snapshotMap->clear();
+        $tx->rollBack();
+
+        self::assertSame($user, $this->context->identityMap->get(DirectoryUser::class, '1'));
+        self::assertNull($this->context->snapshotMap->get(DirectoryUser::class, '1'));
+        $user->name = 'Grace';
+        try {
+            $users->save($user);
+            self::fail('A restored partial object cannot supply the missing address.');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('address', $error->getMessage());
+        }
+        self::assertSame(['name' => 'Ada', 'address' => 'First Street'], $this->db->select('SELECT name, address FROM users')[0]);
+    }
+
+    /** @group security */
+    public function testSnapshotClearDoesNotCancelRollbackOfALoadedRelation(): void
+    {
+        [$orders] = $this->mappers();
+        $maintenance = OrderMaintenanceRegistry::create($this->clients, $this->context);
+        $order = $maintenance->readOrder(11);
+        $snapshots = $this->context->snapshotMap;
+        self::assertFalse($snapshots->covers($order, ['user' => true]));
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame($order, $orders->read(11));
+        self::assertSame(1, $order->user->id);
+        self::assertTrue($snapshots->covers($order, ['user' => true]));
+        $snapshots->clear();
+        $tx->rollBack();
+        self::assertFalse(isset($order->user));
+        self::assertSame(['id' => true], $snapshots->loadedProperties($order));
     }
 
     public function testPartialObjectCannotOverwriteAnUnloadedField(): void
@@ -366,6 +797,64 @@ final class CodegenSharedSessionTest extends TestCase
         self::assertSame(1, $orders->removeUser(1));
         self::assertNull($this->context->snapshotMap->get(DirectoryUser::class, '1'));
         self::assertNull($users->lookup(1));
+    }
+
+    /** @group security */
+    public function testSingleAndCompositeIdentitiesStaySeparateAcrossReadsCachesAndWrites(): void
+    {
+        $this->db->update('CREATE TABLE singles (id TEXT PRIMARY KEY, label TEXT)');
+        $this->db->update('CREATE TABLE pairs (id TEXT, part TEXT, label TEXT, PRIMARY KEY(id,part))');
+        $this->db->insert("INSERT INTO singles VALUES ('1:a1:b', 'single')");
+        $this->db->insert("INSERT INTO pairs VALUES ('a', 'b', 'pair')");
+        foreach (['SingleIndex' => 'singles', 'PairIndex' => 'pairs'] as $prefix => $table) {
+            $pair = $table === 'pairs';
+            $second = $pair ? '<id property="part" column="part"/>' : '';
+            $find = $pair ? ' AND part=#{part}' : '';
+            $save = $pair ? ' AND part=#{row.part}' : '';
+            $mapping = (new MappingCompiler())->compileXml(<<<XML
+                <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\\{$prefix}">
+                  <resultMap id="Row" type="Test\Integration\IndexedRecord" update="save"
+                             cacheUsage="nonstrict_read_write" cacheRegion="indexes">
+                    <id property="id" column="id"/>{$second}
+                    <result property="label" column="label"/>
+                  </resultMap>
+                  <select id="find" resultMap="Row" lookup="primaryKey">SELECT * FROM {$table} WHERE id=#{id}{$find}</select>
+                  <update id="save">UPDATE {$table} SET label=#{row.label} WHERE id=#{row.id}{$save}</update>
+                </mapper>
+                XML);
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        }
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        $single = SingleIndexRegistry::create($this->clients, $this->context, $cache);
+        $pair = PairIndexRegistry::create($this->clients, $this->context, $cache);
+        $reads = [];
+        $this->db->setLogger(static function (string $kind, string $sql) use (&$reads): void {
+            if ($kind === 'select') {
+                $reads[] = $sql;
+            }
+        });
+        $one = $single->find('1:a1:b');
+        $two = $pair->find('a', 'b');
+        self::assertNotSame($one, $two);
+        self::assertSame($one, $single->find('1:a1:b'));
+        self::assertSame($two, $pair->find('a', 'b'));
+        $fresh = new SessionContext();
+        self::assertSame('pair', PairIndexRegistry::create($this->clients, $fresh, $cache)->find('a', 'b')->label);
+        self::assertSame('single', SingleIndexRegistry::create($this->clients, $fresh, $cache)->find('1:a1:b')->label);
+        self::assertCount(2, $reads);
+
+        $one->label = 'direct';
+        self::assertSame(1, $single->save($one));
+        self::assertFalse($single->containsEntity(IndexedRecord::class, '1:a1:b'));
+        self::assertTrue($pair->containsEntity(IndexedRecord::class, ['id' => 'a', 'part' => 'b']));
+        $two->label = 'graph';
+        $pair->updateGraph($two);
+        self::assertFalse($pair->containsEntity(IndexedRecord::class, ['id' => 'a', 'part' => 'b']));
+        $snapshots = $this->context->snapshotMap;
+        self::assertSame(['label' => 'direct'], $snapshots->get(IndexedRecord::class, IdentityKey::encode('1:a1:b')));
+        self::assertSame(['label' => 'graph'], $snapshots->get(IndexedRecord::class, IdentityKey::encode(['a', 'b'])));
+        self::assertSame('direct', $this->db->select('SELECT label FROM singles')[0]['label']);
+        self::assertSame('graph', $this->db->select('SELECT label FROM pairs')[0]['label']);
     }
 
     public function testReorderedCompositeKeysUseTheSameIdentityForReadsAndWrites(): void

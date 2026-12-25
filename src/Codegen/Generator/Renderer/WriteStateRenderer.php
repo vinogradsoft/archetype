@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Planning\DirectWritePlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
 use Archetype\Codegen\Planning\SingleRowUpdatePlan;
 use Archetype\Codegen\Planning\SnapshotAction;
@@ -18,6 +19,7 @@ use Archetype\Codegen\Planning\WriteOperationPlan;
 final class WriteStateRenderer
 {
     private readonly MappedPathRenderer $paths;
+    private ?CollectionMutationRenderer $collections = null;
 
     public function __construct(
         private readonly GeneratorContext $context,
@@ -36,6 +38,59 @@ final class WriteStateRenderer
         );
     }
 
+    public function collections(): CollectionMutationRenderer
+    {
+        return $this->collections ??= new CollectionMutationRenderer(
+            $this->context, $this->access, $this->l2CacheSyncRenderer, $this->scope,
+        );
+    }
+
+    /** @return list<string> Resolve the actual connection once, before the first write. */
+    public function prepareWrite(string $executor, bool $publish, string $role = '__tx'): array
+    {
+        $tx = $this->scope->local($role);
+        $assign = $publish ? $this->scope->local('__cacheTx') . ' = ' : '';
+        return [
+            "{$tx} = {$executor};",
+            "{$assign}\\Archetype\\Database\\TransactionScope::activeHooks({$tx});",
+        ];
+    }
+
+    /**
+     * Property reads between choosing a writer and entering DataAccess must
+     * leave the original transaction or savepoint in place.
+     * @param string[] $setup
+     * @return string[]
+     */
+    public static function guardSetup(MethodScope $scope, string $executor, array $setup, ?string $when = null): array
+    {
+        $guard = $scope->fresh('__preparationScope');
+        $writer = $scope->fresh('__preparationWriter');
+        $capture = "{$guard} = \\Archetype\\Database\\TransactionScope::captureId({$writer} = {$executor});";
+        $check = "\\Archetype\\Database\\TransactionScope::assertId({$writer}, {$guard});";
+        if ($when !== null) {
+            $capture = "if ({$when}) { {$capture} }";
+            $check = "if ({$when}) { {$check} }";
+        }
+        return [$capture, ...$setup, $check];
+    }
+
+    /** @return string[] Invalidate only after a positive row count. */
+    public function renderUpsert(DirectWritePlan $plan): array
+    {
+        $tx = $this->scope->local('__tx');
+        $lines = ["if (\$this->context->needsWriteInvalidation({$tx})) {"];
+        $bound = $this->scope->local('__bound');
+        foreach ($plan->entityKeys as $type => $keys) {
+            $parts = array_map(static fn(string $name) => "{$bound}['{$name}']", $keys ?? []);
+            $key = $this->context->renderKeyExpr($parts);
+            $literal = var_export($type, true);
+            $lines[] = "    \$this->context->invalidateWrite({$literal}, {$key}, {$tx});";
+        }
+        $lines[] = '}';
+        return $lines;
+    }
+
     /** @return string[] */
     public function renderStoredIdentity(
         ResultMapIr $map,
@@ -52,31 +107,18 @@ final class WriteStateRenderer
                 '}',
             ];
         $lines[] = "\$this->snapshotStore->put({$type}, \$__key, \$__writeSnapshot, {$mask}, \$__tx, \$entity);";
+        $writer = $map->hasCache() ? ', $this' : '';
+        $lines[] = "\$this->context->entityCaches?->evictAfterCommit({$type}, \$__key, \$__tx{$writer});";
         if ($map->hasCache()) {
-            array_push($lines, ...$this->renderEntityCacheSyncAfterWrite($map, '$entity', '$__key', $client));
+            array_push($lines, ...$this->renderEntityCacheSyncAfterWrite($map, $client, '$entity', '$__key'));
         }
         return $lines;
     }
 
-    /** @return string[] */
-    public function renderIdentityEviction(ResultMapIr $map, ?string $client, ?string $key = '$__key'): array
+    public function renderIdentityEviction(ResultMapIr $map, string $key = '$__key', string $tx = '$__tx'): string
     {
         $type = $this->context->identityTypeLiteral($map);
-        // An owner-only predicate does not expose the affected child IDs.
-        $remove = $key === null ? "removeType({$type}, \$__tx)" : "remove({$type}, {$key}, \$__tx)";
-        $lines = [
-            "\$this->identityStore->{$remove};",
-            "\$this->snapshotStore->{$remove};",
-        ];
-        if ($map->hasCache()) {
-            $evict = $key === null
-                ? "\$this->l2EntityCacheEvictTypeRegion({$type});"
-                : "\$this->l2EntityCacheEvict({$type}, {$key});";
-            array_push($lines, ...$this->l2CacheSyncRenderer->renderSyncAction(
-                [], [$evict], $key === null ? [] : [$key], $client, $this->scope->local('__cacheTx'),
-            ));
-        }
-        return $lines;
+        return "\$this->context->invalidateWrite({$type}, {$key}, {$tx});";
     }
 
     /** @return list<string> */
@@ -154,7 +196,7 @@ final class WriteStateRenderer
         $scope = $this->scope->local('__writeScope');
         $bound = $this->scope->local('__bound');
         $before[] = "{$original} = \$this->snapshotStore->get({$type}, {$key});";
-        $before[] = "{$scope} = \$this->context->directWriteScope({$type}, {$key}, " . $this->transactionExpr($client) . ');';
+        $before[] = "{$scope} = \$this->context->directWriteScope({$type}, {$key}, " . self::transactionExpr($client) . ');';
         $test = $this->keyChanged($plan->map, $entity);
         // A public caller may include arbitrary keys. Only the planned SET branches count.
         $selected = $plan->masked ? 'array_intersect_key(' . self::renderFieldMask($plan->fields) . ', $fields)' : null;
@@ -230,8 +272,6 @@ final class WriteStateRenderer
             return [];
         }
         $type = $this->context->identityTypeLiteral($map);
-        $client = $operation->client;
-        $tx = '$__tx = ' . $this->transactionExpr($client) . ';';
         $plan = $operation->singleRow;
         if ($plan !== null) {
             $statement = var_export($operation->steps[0]->statementId, true);
@@ -240,7 +280,6 @@ final class WriteStateRenderer
             // The graph already filtered this mask. Share it with the queue and rollback capture.
             [$values, $written] = self::boundSnapshot($plan, $bound, $partial ? '$fields' : null);
             $lines = [
-                $tx,
                 'if ($this->context->acceptUpdate(',
                 "    {$type}, \$__key, \$__managed, \$__affected,",
                 "    {$changed}, \$__tx, {$statement},",
@@ -250,13 +289,9 @@ final class WriteStateRenderer
             ];
         } else {
             $written = $effect === SnapshotAction::MERGE ? '$fields' : 'null';
-            $lines = ['if ($__key !== null) {', '    ' . $tx];
+            $lines = ['if ($__key !== null) {'];
         }
-        if ($client !== null) {
-            $writer = $map->hasCache() ? ', $this' : '';
-            $lines[] = "    \$this->context->entityCaches?->evictAfterCommit({$type}, \$__key, \$__tx{$writer});";
-        }
-        foreach ($this->renderStoredIdentity($map, $client, false, $written) as $line) {
+        foreach ($this->renderStoredIdentity($map, $operation->client, false, $written) as $line) {
             $lines[] = '    ' . $line;
         }
         if ($plan !== null && ($partial || $operation->evictions !== [])) {
@@ -272,16 +307,16 @@ final class WriteStateRenderer
      */
     private function renderEntityCacheSyncAfterWrite(
         ResultMapIr $resultMap,
+        ?string $client,
         string $entityVar,
         string $keyExpr,
-        ?string $writeClient
     ): array {
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $setup = [];
         $action = ["\$this->l2EntityCacheEvict({$identityTypeLiteral}, {$keyExpr});"];
         $captureVars = [$keyExpr];
 
-        $refreshPlan = $this->plan->operations[$resultMap->getId()]->refresh;
+        $refreshPlan = $this->plan->operations[$resultMap->getId()]->refreshFor($client);
         if ($refreshPlan !== null) {
             $argVars = $normalize = [];
             foreach ($refreshPlan->arguments as $idx => $entry) {
@@ -296,14 +331,16 @@ final class WriteStateRenderer
             }
             $argsList = implode(', ', $argVars);
             $methodName = $refreshPlan->statementId;
+            $sourceId = var_export($methodName, true);
             $valid = LookupRowRenderer::canHydrate($refreshPlan, '$__cacheRefreshRows', '$__cacheRefreshRow', $argVars);
             $action = [
                 'try {',
                 ...$normalize,
-                "    \$__cacheRefreshRows = \$this->dataAccess->{$methodName}({$argsList});",
+                // An earlier synchronization callback may already have opened another transaction.
+                "    \$__cacheRefreshRows = \$__tx->getLevel() === 0 ? \$this->dataAccess->{$methodName}({$argsList}) : [];",
                 '    $__cacheRefreshRow = $__cacheRefreshRows[0] ?? null;',
                 "    if ({$valid}) {",
-                "        \$this->l2EntityCacheStoreRow({$identityTypeLiteral}, {$keyExpr}, \$__cacheRefreshRow);",
+                "        \$this->l2EntityCacheStoreRow({$identityTypeLiteral}, {$keyExpr}, {$sourceId}, \$__cacheRefreshRow);",
                 '    } else {',
                 "        \$this->l2EntityCacheEvict({$identityTypeLiteral}, {$keyExpr});",
                 '    }',
@@ -311,18 +348,16 @@ final class WriteStateRenderer
                 "    \$this->l2EntityCacheEvict({$identityTypeLiteral}, {$keyExpr});",
                 '}',
             ];
-            $captureVars = array_merge($captureVars, $argVars);
+            $captureVars = [...$captureVars, ...$argVars, '$__tx'];
         }
 
         return [...$setup, ...$this->l2CacheSyncRenderer->renderSyncAction(
-            [], $action, $captureVars, $writeClient, $this->scope->local('__cacheTx'),
+            [], $action, $captureVars, $this->scope->local('__cacheTx'),
         )];
     }
 
-    public function transactionExpr(?string $client): string
+    public static function transactionExpr(string $client): string
     {
-        return $client === null
-            ? 'null'
-            : '$this->dataAccess->transactionExecutor(' . var_export($client, true) . ')';
+        return '$this->dataAccess->transactionExecutor(' . var_export($client, true) . ')';
     }
 }

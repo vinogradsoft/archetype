@@ -9,14 +9,17 @@ use PHPUnit\Framework\TestCase;
 /** @group security */
 final class NativeHttpTransportRedirectPolicyTest extends TestCase
 {
-    public function testPerformerPreservesTextZeroAndCannotTurnFalseIntoAnEmptyBody(): void
+    public function testPerformerPreservesTextZeroAndCannotTurnFailureIntoAnEmptyBody(): void
     {
-        $transport = new NativeHttpTransport(static fn() => ['statusCode' => 200, 'body' => '0']);
+        $transport = new NativeHttpTransport(static function (string $uri, array $options): int {
+            $options[CURLOPT_WRITEFUNCTION](null, '0');
+            return 200;
+        });
         self::assertSame('0', $transport->postJson('https://example.test', [], '{}', 1.0)->body);
 
-        $failed = new NativeHttpTransport(static fn() => ['statusCode' => 200, 'body' => false]);
-        $this->expectException(\TypeError::class);
-        $this->expectExceptionMessage('$body');
+        $failed = new NativeHttpTransport(static fn() => throw new \RuntimeException('transfer failed'));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('transfer failed');
         $failed->postJson('https://example.test', [], '{}', 1.0);
     }
 
@@ -26,14 +29,12 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
         $capturedOptions = [];
 
         $transport = new NativeHttpTransport(
-            curlPerformer: static function (string $uri, array $options) use (&$capturedUri, &$capturedOptions): array {
+            curlPerformer: static function (string $uri, array $options) use (&$capturedUri, &$capturedOptions): int {
                 $capturedUri = $uri;
                 $capturedOptions = $options;
 
-                return [
-                    'statusCode' => 200,
-                    'body' => '{"ok":true}',
-                ];
+                $options[CURLOPT_WRITEFUNCTION](null, '{"ok":true}');
+                return 200;
             }
         );
 
@@ -48,7 +49,8 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
         self::assertSame('{"ok":true}', $response->body);
         self::assertSame('https://example.test/select', $capturedUri);
         self::assertTrue((bool)($capturedOptions[CURLOPT_POST] ?? false));
-        self::assertTrue((bool)($capturedOptions[CURLOPT_RETURNTRANSFER] ?? false));
+        self::assertArrayNotHasKey(CURLOPT_RETURNTRANSFER, $capturedOptions);
+        self::assertIsCallable($capturedOptions[CURLOPT_WRITEFUNCTION]);
         self::assertFalse((bool)($capturedOptions[CURLOPT_FOLLOWLOCATION] ?? true));
         self::assertSame(0, $capturedOptions[CURLOPT_MAXREDIRS] ?? null);
         self::assertFalse((bool)($capturedOptions[CURLOPT_FAILONERROR] ?? true));
@@ -60,10 +62,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testCrLfInHeaderValueIsRejected(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static fn (string $uri, array $options): array => [
-                'statusCode' => 200,
-                'body' => '{"ok":true}',
-            ]
+            curlPerformer: static fn() => self::fail('Invalid header reached the transport')
         );
 
         $this->expectException(\RuntimeException::class);
@@ -80,10 +79,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testInvalidHeaderNameIsRejected(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static fn (string $uri, array $options): array => [
-                'statusCode' => 200,
-                'body' => '{"ok":true}',
-            ]
+            curlPerformer: static fn() => self::fail('Invalid header reached the transport')
         );
 
         $this->expectException(\RuntimeException::class);
@@ -100,7 +96,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testHeaderNameWithLeadingWhitespaceIsRejected(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static function (): array {
+            curlPerformer: static function (): never {
                 self::fail('cURL performer must not be invoked for invalid header name');
             }
         );
@@ -119,7 +115,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testTransportFailureMessageIsSanitizedAndUriIsRedacted(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static fn (string $uri, array $options): array => throw new \RuntimeException(
+            curlPerformer: static fn (string $uri, array $options): never => throw new \RuntimeException(
                 'boom for ' . $uri . "\n" . 'token=secret'
             )
         );
@@ -143,7 +139,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testRejectsNonHttpSchemesBeforeCurlExecution(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static function (): array {
+            curlPerformer: static function (): never {
                 self::fail('cURL performer must not be invoked for non-http URI scheme');
             }
         );
@@ -162,7 +158,7 @@ final class NativeHttpTransportRedirectPolicyTest extends TestCase
     public function testRejectsUrisWithoutSchemeBeforeCurlExecution(): void
     {
         $transport = new NativeHttpTransport(
-            curlPerformer: static function (): array {
+            curlPerformer: static function (): never {
                 self::fail('cURL performer must not be invoked for URI without scheme');
             }
         );

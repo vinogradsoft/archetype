@@ -79,10 +79,11 @@ final class FieldSetPlanner
     private static function update(array $nodes, SqlDialect $dialect): ?array
     {
         $update = FieldAssignments::update($nodes);
-        if ($update === null) {
+        if ($update === null || ($tail = $update->literalTail()) === null) {
             return null;
         }
-        [$head, $parts, $tail] = $update;
+        $head = $update->head;
+        $parts = $update->parts;
         // A quoted span may cross a dynamic boundary. Only fold independent fragments.
         if (strpbrk($head->getSql(), "'\"`\0") !== false || rtrim($head->getSql()) === $head->getSql()
             || ltrim($tail->getSql()) === $tail->getSql()) {

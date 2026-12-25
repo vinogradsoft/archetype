@@ -8,7 +8,10 @@ use Archetype\Codegen\Ir\ResultMapIr;
 /** @internal Read keys from each batch item, optionally fetching the previous values. */
 final readonly class BatchEvictionPlan
 {
-    /** @param string[] $order */
+    /**
+     * @param string[] $order
+     * @param string[] $unchanged Components carried over from the same item's previous key.
+     */
     public function __construct(
         public string $relationId,
         public ResultMapIr $map,
@@ -18,6 +21,7 @@ final readonly class BatchEvictionPlan
         public BatchEmissionPath $path,
         public ?CurrentKeyPlan $current,
         public ?LookupOldKeyPlan $lookup,
+        public array $unchanged,
     ) {}
 
     /** A current value alone cannot establish that an existing row had no owner. */

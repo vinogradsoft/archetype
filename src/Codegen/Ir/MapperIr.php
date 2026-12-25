@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
+
 final class MapperIr
 {
     use SealableIr;
@@ -44,7 +46,7 @@ final class MapperIr
     private ?string $constructorMode = null;
     private ?string $textSubstitution = null;
     private ?string $softDeleteColumn = null;
-    private ?string $globalFilter = null;
+    private ?SqlTextNode $globalFilter = null;
     private ?string $tenantColumn = null;
     private ?string $tenantParam = null;
     private ?string $secretConverter = null;
@@ -134,9 +136,12 @@ final class MapperIr
         $this->readAccess = $readAccess;
     }
 
-    public function getReadAccess(): ?string
-    {
-        return $this->readAccess;
+    /** Both graph analysis and access planning must select the same reader. */
+    public function getReadAccess(
+        ResultMapIr|EmbeddableMapIr|null $map = null,
+        ?FieldMapIr $field = null,
+    ): ?string {
+        return $field?->getReadAccess() ?? $map?->getReadAccess() ?? $this->readAccess;
     }
 
     public function setWriteAccess(?string $writeAccess): void
@@ -206,13 +211,13 @@ final class MapperIr
         return $this->softDeleteColumn;
     }
 
-    public function setGlobalFilter(?string $filter): void
+    public function setGlobalFilter(?SqlTextNode $filter): void
     {
         $this->assertMutable();
         $this->globalFilter = $filter;
     }
 
-    public function getGlobalFilter(): ?string
+    public function getGlobalFilter(): ?SqlTextNode
     {
         return $this->globalFilter;
     }
@@ -377,7 +382,7 @@ final class MapperIr
             throw new DuplicateDeclarationException('propertyMap', 'id', $id);
         }
         $this->propertyMaps[$id] = $map;
-        $this->defaultPropertyMapIds[ltrim($map->getType(), '\\')] ??= $id;
+        $this->defaultPropertyMapIds[strtolower(ltrim($map->getType(), '\\'))] ??= $id;
     }
 
     /** @return array<string, string> */

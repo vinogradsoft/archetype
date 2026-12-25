@@ -10,24 +10,29 @@ final class RegionKeySpace
 
     private string $token;
 
-    public function __construct(
-        private readonly string $kind,
-        private readonly string $regionName,
-        private readonly string $namespace = 'archetype:l2'
-    ) {
-        $kind = trim($this->kind);
+    public function __construct(string $kind, string $regionName, string $namespace)
+    {
+        $kind = trim($kind);
         if ($kind === '') {
             throw new \RuntimeException('Region kind must not be empty.');
         }
 
-        $regionName = self::requireName($this->regionName);
+        $regionName = self::requireName($regionName);
+        $namespace = self::requireNamespace($namespace);
 
-        $namespace = trim($this->namespace);
+        // Entity entries now carry their source projection and use disjoint scalar and tuple IDs.
+        $version = $kind === 'entity' ? "v2\0" : '';
+        $this->token = sha1($version . $namespace . "\0" . $kind . "\0" . $regionName);
+    }
+
+    /** @internal Use the same scope for entries, locks and query revisions. */
+    public static function requireNamespace(string $namespace): string
+    {
+        $namespace = trim($namespace);
         if ($namespace === '') {
-            throw new \RuntimeException('Region namespace must not be empty.');
+            throw new \InvalidArgumentException('An explicit non-empty cache namespace is required for shared storage.');
         }
-
-        $this->token = sha1($namespace . "\0" . $kind . "\0" . $regionName);
+        return $namespace;
     }
 
     /** @internal Empty entries in a mapper's list do not declare a region. */

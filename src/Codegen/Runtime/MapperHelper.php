@@ -88,7 +88,7 @@ final class MapperHelper
         foreach ($columns as $column) {
             $parts[] = $row[$prefix . $column] ?? null;
         }
-        return IdentityKey::encode($parts);
+        return IdentityKey::columns($parts);
     }
 
     /**

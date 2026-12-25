@@ -98,23 +98,12 @@ final class SqlFragmentPlanner extends SqlVisitor
             ? [$this->text($body[0], wholeItem: true)]
             : $this->specialize($body);
         $this->scope = $outer;
-        return new SqlForeachNode(
-            $node->getCollection(), $node->getItem(), $node->getIndex(),
-            $node->getOpen(), $node->getClose(), $node->getSeparator(), $node->getEmptyMode(),
-            $empty, $children, $node->scope,
-        );
+        return $node->withBody($children, $empty, $node->scope);
     }
 
     protected function clause(SqlWhereNode|SqlSetNode|SqlTrimNode $node): SqlNode
     {
-        $children = $this->specialize($node->getChildren());
-        return match (true) {
-            $node instanceof SqlWhereNode => new SqlWhereNode($children),
-            $node instanceof SqlSetNode => new SqlSetNode($children),
-            default => new SqlTrimNode(
-                $children, $node->getPrefix(), $node->getSuffix(), $node->getPrefixOverrides(), $node->getSuffixOverrides(),
-            ),
-        };
+        return $node->withChildren($this->specialize($node->getChildren()));
     }
 
     protected function text(SqlTextNode $node, bool $wholeItem = false): SqlTextNode
@@ -135,6 +124,11 @@ final class SqlFragmentPlanner extends SqlVisitor
         $this->requireNames($node->getParams());
         $this->requireNames($node->getTextParams());
         if ($inLoop || $node->getTextParams() !== []) {
+            // Includes can share parsed text. The renderer indexes the binding plan by
+            // node identity, so a planned occurrence must have its own identity.
+            if (!$filter) {
+                $node = clone $node;
+            }
             $this->planText($node, $template, $positions, $wholeItem);
         }
         return $node;

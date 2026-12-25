@@ -16,6 +16,53 @@ interface UpsertKey
 
 final class UpsertDialectTest extends TestCase
 {
+    public static function unsafeTenantConflicts(): iterable
+    {
+        foreach ([null, SqlDialect::PgSql, SqlDialect::Sqlite] as $dialect) {
+            $mode = $dialect?->value ?? 'auto';
+            yield "$mode global key" => [$dialect, 'pg', 'id', 'note', 'upsertConflict'];
+            yield "$mode tenant assignment" => [$dialect, 'postgres', 'id,org_id', 'note,ORG_ID', 'upsertUpdate'];
+        }
+        foreach ([null, SqlDialect::MySql, SqlDialect::MariaDb] as $dialect) {
+            $mode = $dialect?->value ?? 'auto';
+            yield "$mode implicit target" => [$dialect, 'mysql', 'org_id,id', 'note', 'unique index'];
+            yield "$mode self assignment" => [$dialect, 'MariaDB', 'org_id,id', '', 'unique index'];
+        }
+    }
+
+    /**
+     * @group security
+     * @dataProvider unsafeTenantConflicts
+     */
+    public function testTenantConflictIsCheckedBeforePlanningTheSelectedStatement(
+        ?SqlDialect $dialect, string $family, string $target, string $updates, string $reason,
+    ): void {
+        $xml = <<<XML
+<mapper namespace="Example" tenantColumn="tags.org_id" tenantParam="org">
+  <insert id="put">INSERT INTO tags (id, note) VALUES (#{id}, #{note})</insert>
+  <insert id="put" profile="archive" upsert="{$family}" upsertConflict="{$target}" upsertUpdate="{$updates}">
+    INSERT INTO tags (id, note) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+XML;
+        $compiler = new MappingCompiler();
+        self::assertSame('INSERT INTO tags (id, note, org_id) VALUES (:id, :note, :org)',
+            $compiler->compileXml($xml, dialect: $dialect)->dml('put')->sql->primary->sql);
+        $draft = (new MapperXmlParser())->parseDraft($xml, profile: 'archive', dialect: $dialect);
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail("{$method} accepted an unsafe tenant conflict");
+            } catch (MappingException $error) {
+                self::assertSame('put', $error->statementId);
+                self::assertSame('archive', $error->statementProfile);
+                self::assertSame(3, $error->xmlLine);
+                self::assertStringContainsString('org_id', $error->description);
+                self::assertStringContainsString($reason, $error->description);
+            }
+        }
+    }
+
     public static function dialects(): iterable
     {
         yield ['pg', 'pg', 'ON CONFLICT (org, id) DO UPDATE SET a = EXCLUDED.a, b = EXCLUDED.b'];
@@ -25,25 +72,75 @@ final class UpsertDialectTest extends TestCase
         yield ['MariaDB', 'mysql', 'ON DUPLICATE KEY UPDATE a = VALUES(a), b = VALUES(b)'];
     }
 
+    /** @group security */
+    public function testSqliteCannotReplaceAnotherUniqueRowOutsideTheConflictTarget(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('INSERT OR');
+        (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Example" tenantColumn="org_id" tenantParam="org">
+  <insert id="put" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note">
+    INSERT /* mode */ OR REPLACE INTO tags (id, note) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+XML, dialect: SqlDialect::Sqlite);
+    }
+
+    public function testDirectiveRequiresAnOuterInsert(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('outer INSERT');
+        (new MappingCompiler())->validateXml(<<<'XML'
+<mapper namespace="Example">
+  <insert id="put" upsert="pg" upsertConflict="id">
+    REPLACE INTO tags (id, note) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+XML, dialect: SqlDialect::Sqlite);
+    }
+
+    /** @group security */
+    public function testTenantUpsertRequiresAllRowsToReceiveThePolicyValues(): void
+    {
+        $xml = <<<'XML'
+        <mapper namespace="Example" tenantColumn="org_id" tenantParam="org">
+          <insert id="put" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note">
+            INSERT INTO tags (id, note) VALUES (#{id}, #{note})
+            UNION ALL SELECT id, note, org_id FROM archived_tags WHERE active = 1
+          </insert>
+        </mapper>
+        XML;
+        $compiler = new MappingCompiler();
+        foreach ([null, SqlDialect::PgSql, SqlDialect::Sqlite] as $dialect) {
+            try {
+                $compiler->compileXml($xml, dialect: $dialect);
+                self::fail('The extra rows do not bind the declared tenant');
+            } catch (MappingException $error) {
+                self::assertSame('put', $error->statementId);
+                self::assertStringContainsString('UNION', $error->description);
+            }
+        }
+    }
+
     /** @dataProvider dialects */
     public function testDialectAppliesOnlyToTheAnnotatedInsert(string $alias, string $name, string $clause): void
     {
         $sql = 'INSERT INTO tags (org, id, a, b) VALUES (1, 2, 3, 4)';
         $compiled = (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Example">
-  <insert id="save" upsert="{$alias}" upsertConflict="org, id, org" upsertUpdate="a,b,a">{$sql};</insert>
+  <insert id="save" upsert="{$alias}" upsertConflict="org, id, ORG" upsertUpdate="a,b,A">{$sql};</insert>
   <insert id="plain">{$sql};</insert>
 </mapper>
 XML);
         $insert = $compiled->mapper->getStatement('save');
-        self::assertSame($name, $insert->insert?->upsertDialect);
-        self::assertSame(['org', 'id'], $insert->insert->upsertConflictColumns);
-        self::assertSame(['a', 'b'], $insert->insert->upsertUpdateColumns);
+        self::assertSame($name, $insert->insert->upsert->dialect);
+        self::assertSame(['org', 'id'], $insert->insert->upsert->conflictColumns);
+        self::assertSame(['a', 'b'], $insert->insert->upsert->updateColumns);
         self::assertSame("{$sql};", $insert->sql);
         self::assertSame("{$sql} {$clause};", $compiled->dml('save')->sql->primary->sql);
         self::assertSame("{$sql};", $compiled->mapper->getStatement('plain')->sql);
         self::assertSame("{$sql};", $compiled->dml('plain')->sql->primary->sql);
-        self::assertNull($compiled->mapper->getStatement('plain')->insert?->upsertDialect);
+        self::assertNull($compiled->mapper->getStatement('plain')->insert?->upsert);
     }
 
     public function testProfileChoosesTheStatementAndItsDirectiveChoosesTheSyntax(): void
@@ -198,6 +295,26 @@ XML;
 </mapper>
 XML);
         self::assertStringEndsWith('ON CONFLICT (id) DO NOTHING', $mapping->dml('put')->sql->primary->sql);
+    }
+
+    public function testDuplicateKeyUpdateCannotPromiseTheAffectedKey(): void
+    {
+        foreach (['note', ''] as $updates) {
+            $xml = <<<XML
+<mapper namespace="Example" interface="Test\Unit\UpsertKey">
+  <insert id="put" upsert="mysql" upsertConflict="id" upsertUpdate="{$updates}">
+    INSERT INTO tags (id, note) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+XML;
+            try {
+                (new MappingCompiler())->validateXml($xml);
+                self::fail('lastInsertId may be 0 even when the conflicting ID is non-zero');
+            } catch (MappingException $error) {
+                self::assertSame('put', $error->statementId);
+                self::assertStringContainsString('lastInsertId', $error->description);
+            }
+        }
     }
 
     /** @dataProvider invalidDirectives */

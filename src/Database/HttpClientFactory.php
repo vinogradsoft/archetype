@@ -7,11 +7,12 @@ namespace Archetype\Database;
 final readonly class HttpClientFactory
 {
     public const string KEY = 'http';
-    private HttpSecurityValidator $securityValidator;
+    /** @var null|\Closure(string):array<int,string> */
+    private ?\Closure $dnsResolver;
 
-    public function __construct(private ?object $sharedHttp = null, ?callable $dnsResolver = null)
+    public function __construct(private ?HttpTransportInterface $sharedHttp = null, ?callable $dnsResolver = null)
     {
-        $this->securityValidator = new HttpSecurityValidator($dnsResolver);
+        $this->dnsResolver = $dnsResolver === null ? null : \Closure::fromCallable($dnsResolver);
     }
 
     /** @param array<string, mixed> $httpCfg */
@@ -22,33 +23,16 @@ final readonly class HttpClientFactory
         if ($baseUri === '') {
             throw new \RuntimeException("Http client '{$name}' misconfigured: base_uri is required");
         }
-        $allowPrivateNetwork = HttpSecurityValidator::flag($httpCfg['allow_private_network'] ?? null, 'allow_private_network', $name);
-        $strictDnsResolution = HttpSecurityValidator::strictDnsResolution($httpCfg, $name);
-        $hostAllowlist = HttpSecurityValidator::normalizeHostAllowlist($httpCfg['host_allowlist'] ?? [], $name);
-        $validator = $this->securityValidator;
-        $validateEndpoint = static function (string $endpointName, string $uri) use ($validator, $allowPrivateNetwork, $strictDnsResolution, $hostAllowlist, $name): void {
-            $validator->validateHttpEndpoint(
-                clientName: $name,
-                endpointName: $endpointName,
-                uri: $uri,
-                allowPrivateNetwork: $allowPrivateNetwork,
-                strictDnsResolution: $strictDnsResolution,
-                hostAllowlist: $hostAllowlist
-            );
-        };
-        $validateEndpoint('base_uri', $baseUri);
-
-        $resolveProvider = static function (string $host, int $port) use ($validator, $allowPrivateNetwork, $strictDnsResolution, $name): array {
-            return $validator->resolveValidatedIps(
-                host: $host,
-                allowPrivateNetwork: $allowPrivateNetwork,
-                strictDnsResolution: $strictDnsResolution,
-                clientName: $name,
-                endpointName: 'request',
-            );
-        };
-
-        $transport = $this->resolveHttpTransport($httpCfg, $resolveProvider);
+        $limit = self::responseLimit($httpCfg, $name);
+        $validator = new HttpSecurityValidator(
+            $this->dnsResolver,
+            $name,
+            HttpSecurityValidator::flag($httpCfg['allow_private_network'] ?? null, 'allow_private_network', $name),
+            HttpSecurityValidator::strictDnsResolution($httpCfg, $name),
+            HttpSecurityValidator::normalizeHostAllowlist($httpCfg['host_allowlist'] ?? [], $name),
+        );
+        $validator->validateHttpEndpoint('base_uri', $baseUri);
+        $transport = self::transport($httpCfg, $validator->requiresPinning(), $name, $this->sharedHttp);
         $headers = HttpHeaders::normalize($httpCfg['headers'] ?? [], "Http client '{$name}'");
         $logger = $httpCfg['logger'] ?? null;
         if ($logger !== null && !is_callable($logger)) {
@@ -62,7 +46,7 @@ final readonly class HttpClientFactory
             $clientId = HttpSecurityValidator::requiredString($oauth['client_id'] ?? null, 'oauth.client_id', $name);
             $clientSecret = HttpSecurityValidator::requiredString($oauth['client_secret'] ?? null, 'oauth.client_secret', $name);
             $extraForm = HttpSecurityValidator::oauthExtraForm($oauth, $name);
-            $validateEndpoint('oauth.token_url', $tokenUrl);
+            $validator->validateHttpEndpoint('oauth.token_url', $tokenUrl);
             $includeErrorBodyInException = HttpSecurityValidator::flag(
                 $oauth['include_error_body_in_exception'] ?? null, 'oauth.include_error_body_in_exception', $name,
             );
@@ -73,10 +57,9 @@ final readonly class HttpClientFactory
                 clientId: $clientId,
                 clientSecret: $clientSecret,
                 extraForm: $extraForm,
-                endpointValidator: static function (string $uri) use ($validateEndpoint): void {
-                    $validateEndpoint('oauth.token_url', $uri);
-                },
+                endpointValidator: $validator,
                 includeErrorBodyInException: $includeErrorBodyInException,
+                maxResponseBytes: $limit,
             );
         }
 
@@ -92,39 +75,46 @@ final readonly class HttpClientFactory
             $access,
             new NoopTransactionExecutor('http'),
             $logger,
-            static function (string $uri) use ($validateEndpoint): void {
-                $validateEndpoint('base_uri', $uri);
-            }
+            $validator,
+            $limit,
         );
     }
 
-    /**
-     * @param array<string,mixed> $httpCfg
-     */
-    private function resolveHttpTransport(array $httpCfg, ?callable $resolveProvider = null): HttpTransportInterface
+    /** @param array<string,mixed> $httpCfg */
+    public static function responseLimit(array $httpCfg, string $name = 'default'): int
     {
-        $transport = $httpCfg['transport'] ?? null;
-        if ($transport !== null) {
-            if (!$transport instanceof HttpTransportInterface) {
-                throw new \RuntimeException("Http client transport must implement HttpTransportInterface.");
-            }
-            return $transport;
-        }
+        return array_key_exists('max_response_bytes', $httpCfg)
+            ? HttpTransportResponse::requireLimit($httpCfg['max_response_bytes'], $name)
+            : HttpTransportResponse::DEFAULT_MAX_BYTES;
+    }
 
-        $legacyClient = $httpCfg['http_client'] ?? null;
-        if ($legacyClient !== null) {
-            if (!is_object($legacyClient)) {
-                throw new \RuntimeException("Http client 'http_client' must be an object.");
+    /** @param array<string,mixed> $httpCfg */
+    public static function transport(
+        array $httpCfg,
+        bool $requirePinning,
+        string $name = 'default',
+        ?HttpTransportInterface $sharedHttp = null,
+    ): HttpTransportInterface {
+        if (isset($httpCfg['http_client'])) {
+            throw InvalidHttpInput::option($name, 'http_client cannot enforce response limits. Use transport implementing HttpTransportInterface.');
+        }
+        $transport = $httpCfg['transport'] ?? $sharedHttp;
+        if ($transport === null) {
+            return new NativeHttpTransport();
+        }
+        if (!$transport instanceof HttpTransportInterface) {
+            throw InvalidHttpInput::option($name, 'transport must implement HttpTransportInterface');
+        }
+        if ($requirePinning) {
+            try {
+                $supported = $transport->supportsIpPinning();
+            } catch (\Throwable) {
+                throw InvalidHttpInput::option($name, 'transport could not confirm required IP pinning');
             }
-            return new ObjectHttpTransportBridge($legacyClient);
+            if (!$supported) {
+                throw InvalidHttpInput::option($name, 'transport does not support required IP pinning');
+            }
         }
-
-        if ($this->sharedHttp === null) {
-            return new NativeHttpTransport(resolveProvider: $resolveProvider);
-        }
-        if ($this->sharedHttp instanceof HttpTransportInterface) {
-            return $this->sharedHttp;
-        }
-        return new ObjectHttpTransportBridge($this->sharedHttp);
+        return $transport;
     }
 }

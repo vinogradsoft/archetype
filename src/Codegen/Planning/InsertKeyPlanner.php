@@ -120,7 +120,7 @@ final class InsertKeyPlanner
                 if ($slot->hasHooks() && !$slot->hasDefaultValue()) {
                     throw new \RuntimeException("Insert key {$type}::{$property} with property hooks requires a default value for rollback");
                 }
-                $read = PropertyAccessPlanner::readAccess($mapper, $map, $field);
+                $read = $mapper->getReadAccess($map, $field);
                 return new InsertKeyPlan(
                     $assignment, $map, null,
                     $setter !== null || $slot->hasHooks() || $read === 'getter',

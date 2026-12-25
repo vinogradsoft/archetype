@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Sql;
 
+/** @phpstan-import-type Positions from SqlBoundaries */
 final class SqlClauses
 {
     /**
@@ -12,11 +13,7 @@ final class SqlClauses
     public static function isColumn(string $token, bool $qualified = false): bool
     {
         $name = strtoupper($token);
-        return SqlLexer::identifier($name) === $name && ($qualified || !in_array($name, [
-            'NULL', 'TRUE', 'FALSE', 'UNKNOWN', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
-            'LOCALTIME', 'LOCALTIMESTAMP', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP',
-            'USER', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'CURRENT_ROLE', 'CURRENT_CATALOG', 'CURRENT_SCHEMA',
-        ], true));
+        return SqlLexer::identifier($name) === $name && ($qualified || !isset(SqlIdentifiers::BARE_VALUES[$name]));
     }
 
     /**
@@ -58,6 +55,7 @@ final class SqlClauses
      */
     private static function projectionMarkers(string $sql, string $dialect): \Generator
     {
+        SqlBoundaries::checkDollarSyntax($sql, $dialect, 'projection');
         foreach (SqlLexer::scan($sql, SqlScan::Spans, $dialect) as $offset => $span) {
             if ($span === SqlLexer::PROJECTION || $span === SqlLexer::GROUP_BY) {
                 yield $offset => $span;
@@ -136,6 +134,15 @@ final class SqlClauses
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function appendWhereClause(string $sql, string $clause, string $dialect = 'portable'): string
     {
+        return self::appendConjunct($sql, self::conjunct(trim($clause), $dialect), $dialect);
+    }
+
+    /**
+     * @internal For predicates already prepared by conjunct() or joinConditions().
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function appendConjunct(string $sql, string $clause, string $dialect = 'portable'): string
+    {
         $sql = trim($sql);
         $clause = trim($clause);
         if ($sql === '' || $clause === '') {
@@ -148,6 +155,15 @@ final class SqlClauses
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
             );
         }
+        return self::insertConjunct($sql, $clause, $positions, $dialect);
+    }
+
+    /**
+     * @param Positions $positions
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    private static function insertConjunct(string $sql, string $clause, array $positions, string $dialect): string
+    {
         $cut = SqlBoundaries::endOfWhere($positions);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
@@ -159,7 +175,6 @@ final class SqlClauses
                 $start = $where + 5;
                 $head = substr($head, 0, $start) . ' ' . self::parenthesize(substr($head, $start), $dialect);
             }
-            $clause = self::groupDisjunction($clause, $dialect);
         }
         return SqlBoundaries::beforeClause($head, ' ', $dialect) . ($hasWhere ? 'AND ' : 'WHERE ')
             . ($tail === '' ? $clause : SqlBoundaries::beforeClause($clause, ' ', $dialect) . ltrim($tail));
@@ -172,32 +187,61 @@ final class SqlClauses
      */
     public static function joinConditions(array $conditions, string $dialect = 'portable'): string
     {
-        $group = count($conditions) > 1;
-        $sql = '';
+        $parts = [];
         foreach ($conditions as $condition) {
-            if ($sql !== '') {
-                $sql = SqlBoundaries::beforeClause($sql, ' ', $dialect) . 'AND ';
-            }
-            $sql .= $group ? self::groupDisjunction($condition, $dialect) : $condition;
+            $parts[] = self::conjunct($condition, $dialect);
         }
-        return SqlBoundaries::beforeClause($sql, '', $dialect);
+        return implode(' AND ', $parts);
+    }
+
+    /**
+     * @internal Prepare a complete predicate once, before appending any later conditions.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function conjunct(string $condition, string $dialect): string
+    {
+        self::assertPredicate($condition, $dialect);
+        return self::hasDisjunction($condition, $dialect)
+            ? self::parenthesize($condition, $dialect)
+            : SqlBoundaries::beforeClause($condition, '', $dialect);
+    }
+
+    /**
+     * @internal
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function assertPredicate(string $condition, string $dialect = 'portable'): void
+    {
+        SqlBoundaries::checkDollarSyntax($condition, $dialect, 'predicate');
+        if (preg_match('/\b(?:UNION|INTERSECT|EXCEPT)\b/i', $condition) !== 1) {
+            return;
+        }
+        $modes = $dialect === 'portable' ? SqlLexicalRules::distinctModes($condition, SqlLexicalRules::MODES) : [$dialect];
+        foreach ($modes as $mode) {
+            if (SqlBoundaries::clausePositions($condition, $mode, 'predicate')['setOperator'] !== null) {
+                throw new \InvalidArgumentException('A SQL predicate cannot contain a top-level UNION, INTERSECT or EXCEPT');
+            }
+        }
     }
 
     /**
      * AND binds more tightly than OR and MySQL XOR on either side of a new filter.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
-    private static function groupDisjunction(string $sql, string $dialect): string
+    private static function hasDisjunction(string $sql, string $dialect): bool
     {
-        if (preg_match('/\bX?OR\b|\|\|/i', $sql) !== 1) {
-            return $sql;
+        if (preg_match('/\b(?:XOR|OR)\b|\|\|/i', $sql) === 0) {
+            return false;
         }
-        foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $word) {
-            if (isset(SqlBoundaries::DISJUNCTIONS[$word])) {
-                return self::parenthesize($sql, $dialect);
+        foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
+            if ($word === SqlLexer::AMBIGUOUS) {
+                throw new AmbiguousSqlException('group predicates in', $dialect, $offset);
+            }
+            if (isset(SqlKeywords::DISJUNCTIONS[$word])) {
+                return true;
             }
         }
-        return $sql;
+        return false;
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
@@ -215,7 +259,12 @@ final class SqlClauses
         if (preg_match('/\b(?:ORDER|OFFSET|FETCH|LIMIT|UNION|INTERSECT|EXCEPT)\b/i', $sql) !== 1) {
             return;
         }
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        self::assertKeysetPositions(SqlBoundaries::clausePositions($sql, $dialect, 'keyset'));
+    }
+
+    /** @param Positions $positions */
+    private static function assertKeysetPositions(array $positions): void
+    {
         if ($positions['order'] !== null) {
             throw new \RuntimeException('Keyset pagination defines its own ORDER BY');
         }
@@ -225,6 +274,27 @@ final class SqlClauses
         if ($positions['setOperator'] !== null) {
             throw new \RuntimeException('Wrap UNION/INTERSECT/EXCEPT in a subquery for keyset pagination');
         }
+    }
+
+    /**
+     * @internal Generated keysets supply a grouped conjunct and the complete list of sort terms.
+     * Locate all insertion points before adding the cursor SQL.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function applyKeyset(
+        string $sql,
+        ?string $predicate,
+        string $order,
+        ?int $limit,
+        string $dialect,
+    ): string {
+        $sql = trim($sql);
+        if ($sql === '') {
+            return $sql;
+        }
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, $predicate === null ? 'ORDER BY' : 'WHERE');
+        self::assertKeysetPositions($positions);
+        return self::insertOrder($sql, $order, $positions, $dialect, $predicate, $limit);
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
@@ -322,6 +392,21 @@ final class SqlClauses
         }
 
         $positions = SqlBoundaries::clausePositions($sql, $dialect, 'ORDER BY');
+        return self::insertOrder($sql, implode(', ', $normalized), $positions, $dialect);
+    }
+
+    /**
+     * @param Positions $positions
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    private static function insertOrder(
+        string $sql,
+        string $order,
+        array $positions,
+        string $dialect,
+        ?string $predicate = null,
+        ?int $limit = null,
+    ): string {
         $cut = SqlBoundaries::firstTopLevelPos([
             $positions['limit'],
             $positions['offset'],
@@ -334,10 +419,15 @@ final class SqlClauses
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
 
+        if ($predicate !== null) {
+            // Removing the suffix leaves the WHERE boundaries in the original coordinate system.
+            $head = self::insertConjunct($head, $predicate, $positions, $dialect);
+        }
         $prefix = $hasOrderBy ? SqlBoundaries::beforeClause($head, '', $dialect) . ', ' : SqlBoundaries::beforeClause($head, ' ', $dialect) . 'ORDER BY ';
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return $prefix . implode(', ', $normalized) . $tail;
+        $ordered = $prefix . $order;
+        return ($limit === null ? $ordered : self::withBounds($ordered, $limit, null, $dialect)) . $tail;
     }
 
     /**
@@ -377,11 +467,17 @@ final class SqlClauses
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
+        return self::withBounds($head, $limit, $offset, $dialect) . $tail;
+    }
+
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
+    private static function withBounds(string $head, ?int $limit, ?int $offset, string $dialect): string
+    {
         $bounds = $limit === null ? '' : 'LIMIT ' . max(0, $limit);
         if ($offset !== null) {
             $bounds .= ($bounds === '' ? '' : ' ') . 'OFFSET ' . max(0, $offset);
         }
-        return SqlBoundaries::beforeClause($head, ' ', $dialect) . $bounds . $tail;
+        return SqlBoundaries::beforeClause($head, ' ', $dialect) . $bounds;
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
@@ -418,6 +514,7 @@ final class SqlClauses
         if (str_contains($sql, ';')) {
             SqlBoundaries::statementBody($sql, $dialect);
         }
+        SqlBoundaries::checkDollarSyntax($sql, $dialect, 'insert policy');
         $valueExpr = implode(', ', $values);
 
         // Only the outer list and tuple parentheses are tokens. Stop before
@@ -433,6 +530,9 @@ final class SqlClauses
         foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $token) {
             if ($token === SqlLexer::AMBIGUOUS) {
                 throw new AmbiguousSqlException('apply INSERT policy to', $dialect, $offset);
+            }
+            if ($inValues && isset(SqlKeywords::SET_OPERATORS[$token])) {
+                throw new \RuntimeException("INSERT policies cannot cover rows from {$token} after VALUES");
             }
             if ($tail) {
                 continue;

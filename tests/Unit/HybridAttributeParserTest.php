@@ -8,7 +8,7 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
-use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Codegen\Parser\MapperXmlFile;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\ResultMap;
@@ -74,7 +74,7 @@ final class HybridAttributeParserTest extends TestCase
 
     private function hybrid(string $interface): MapperIr
     {
-        $draft = (new MapperXmlParser())->parseDraft(MapperXmlDocument::readFile(self::XML_PATH), $interface, true);
+        $draft = (new MapperXmlParser())->parseDraft(MapperXmlFile::readFile(self::XML_PATH), $interface, true);
         (new AttributeParser())->collectInto($draft, $interface);
         return (new MappingCompiler())->validateDraft($draft);
     }
@@ -182,7 +182,7 @@ final class HybridAttributeParserTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $interface = HybridDuplicateRepository::class;
-        $xml = MapperXmlDocument::readFile(self::XML_PATH);
+        $xml = MapperXmlFile::readFile(self::XML_PATH);
         try {
             if ($partial) {
                 $draft = (new MapperXmlParser())->parseDraft($xml, $interface, true);

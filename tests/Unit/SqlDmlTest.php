@@ -23,6 +23,13 @@ final class SqlDmlTest extends TestCase
         yield 'insert' => ['INSERT INTO t ("a,b", "a.b", "N""ote") VALUES (1, 2, 3) RETURNING id',
             ['"a,b"' => false, '"a.b"' => false, '"N""ote"' => false]];
         yield 'insert-select' => ['INSERT INTO t (note) SELECT v FROM x WHERE a = 1', ['note' => false]];
+        yield 'one tuple' => [
+            'INSERT INTO t (org, x) VALUES (:actor.org, /* x */ :key) ON CONFLICT (org, x) DO NOTHING RETURNING x',
+            ['org' => 'actor.org', 'x' => 'key'],
+        ];
+        yield 'multiple tuples' => ['INSERT INTO t (x) VALUES (:a), (:b)', ['x' => false]];
+        yield 'computed tuple' => ['INSERT INTO t (x) VALUES (:a + 1)', ['x' => false]];
+        yield 'duplicate column' => ['INSERT INTO t (x, x) VALUES (:a, :b)', ['x' => false]];
         yield 'defaults' => ['INSERT INTO t DEFAULT VALUES', []];
         yield 'delete' => ['DELETE FROM t USING logs l WHERE t.id = l.id RETURNING id, note;', []];
         yield 'array and dollar quote' => [
@@ -38,6 +45,10 @@ final class SqlDmlTest extends TestCase
             ['`Na``me`' => false, 'tag' => 'tag'], 'mysql',
         ];
         yield 'sqlite' => ['UPDATE t SET [where] = :p, [a.b] = 3 RETURNING *', ['[where]' => 'p', '[a.b]' => false], 'sqlite'];
+        yield 'mysql template before comment specialization' => [
+            "UPDATE t SET note = #{item.where}, tag = 1 # , bogus = 2\n WHERE id = #{id}",
+            ['note' => false, 'tag' => false], 'mysql',
+        ];
         yield 'mysql qualified assignment' => [
             'UPDATE t AS x SET x.Note = :value WHERE x.id = :id', ['Note' => 'value'], 'mysql',
         ];

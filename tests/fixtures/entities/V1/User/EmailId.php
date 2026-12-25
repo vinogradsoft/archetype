@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\V1\User;
 
-class EmailId
+class EmailId implements \Stringable
 {
 
     private int $id;
@@ -24,6 +24,11 @@ class EmailId
     public function next(): EmailId
     {
         return new self(0);
+    }
+
+    public function __toString(): string
+    {
+        return (string)$this->id;
     }
 
 }

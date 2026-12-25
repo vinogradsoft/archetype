@@ -50,6 +50,18 @@ final class MapperPolicyValidator
                 throw new MappingException("Bind name collides with policy parameter '{$param}' in {$statement->id}");
             }
         }
+        $key = $statement->insert?->selectKey;
+        if ($key !== null) {
+            // The key runs in a separate method. INSERT locals are not in scope there.
+            foreach ([...$key->inputs->params, ...$key->inputs->textParams] as $path) {
+                $root = explode('.', $path, 2)[0];
+                if (in_array($root, $names, true)) {
+                    throw new MappingException(
+                        "Bind '{$root}' is unavailable to selectKey in insert '{$statement->id}'. Use a method parameter."
+                    );
+                }
+            }
+        }
     }
 
     /** @param list<string> $regions */

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\E2E;
 
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
 use Archetype\E2E\UserProjects\Project;
 use Archetype\E2E\UserProjects\User;
 use Archetype\Mapper\MapperRegistry;
@@ -36,8 +37,10 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         $this->resetTables($registry);
 
         $writer = $this->createMapper($registry);
-        $maps = new MapperRegistry([User::class => $writer], $writer->sessionContext());
-        $tx = $registry->get('default')->getTransactionManager();
+        $maps = new MapperRegistry([User::class => $writer, Project::class => $writer], $writer->sessionContext());
+        $db = $registry->get('default');
+        self::assertInstanceOf(PdoClient::class, $db);
+        $tx = $db->getTransactionManager();
         $uow = new UnitOfWork($maps, $tx);
         $user = $this->makeUser(10, 'owned@example.com');
         $user->projects = [
@@ -60,8 +63,32 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         $user->email = 'owned-updated@example.com';
         $user->projects[0]->name = 'alpha-2';
         $user->projects[1]->name = 'beta-2';
+        $updates = [];
+        $db->setLogger(static function (string $kind, string $sql) use (&$updates): void {
+            if ($kind === 'update') {
+                $updates[] = $sql;
+            }
+        });
+        $incomplete = new UnitOfWork(new MapperRegistry([User::class => $writer], $writer->sessionContext()), $tx);
+        $incomplete->markDirty($user, ['email']);
+        $failure = null;
+        try {
+            $incomplete->flush();
+        } catch (\RuntimeException $error) {
+            $failure = $error;
+        }
+        self::assertNotNull($failure);
+        self::assertStringContainsString(Project::class, $failure->getMessage());
+        self::assertSame([], $updates);
+        $incomplete->clear();
+
         $uow->markDirty($user, ['email']);
         $uow->flush();
+        $uow->flush();
+        $db->setLogger(ServerDatabase::sqlLogger());
+        self::assertCount(2, $updates);
+        self::assertStringContainsString(self::USER_TABLE, $updates[0]);
+        self::assertStringContainsString(self::PROJECT_TABLE, $updates[1]);
 
         $mapper = $this->createMapper($registry);
         $found = $mapper->getUser(10);

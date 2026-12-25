@@ -3,11 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Schema;
 
+/** @phpstan-type Compatibility array{breaking:list<array<string,mixed>>,warnings:list<array<string,mixed>>} */
 final class SchemaCompatibilityChecker
 {
     /**
      * @param array<int,array<string,mixed>> $details
-     * @return array{breaking: array<int,array<string,mixed>>, warnings: array<int,array<string,mixed>>}
+     * @return Compatibility
      */
     public function analyze(array $details): array
     {

@@ -25,6 +25,172 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
+    public static function windowTargets(): iterable
+    {
+        yield 'auto' => [null];
+        yield 'fixed' => [SqlDialect::Sqlite];
+    }
+
+    /**
+     * @group security
+     * @dataProvider windowTargets
+     */
+    public function testWindowWordsKeepStaticAndDynamicPoliciesInsideTheStatement(?SqlDialect $dialect): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\WindowPolicyTARGET" tenantColumn="tenant_id" tenantParam="org"
+                    globalFilter="enabled = #{flag}" softDeleteColumn="deleted_at">
+              <select id="total" resultType="array">
+                SELECT SUM(n) AS total FROM metrics AS over HAVING COUNT(*) > 0 LIMIT 1
+              </select>
+              <select id="conditional" resultType="array">
+                SELECT SUM(n) AS total FROM metrics AS over <if test="bounded">HAVING COUNT(*) > 0 LIMIT 1</if>
+              </select>
+              <select id="allRows" resultType="array" applyTenantScope="false" applyGlobalFilter="false" softDelete="false">
+                SELECT SUM(n) AS total FROM metrics AS over HAVING COUNT(*) > 0 LIMIT 1
+              </select>
+              <update id="copy">UPDATE metrics SET n = over RETURNING id</update>
+              <update id="change">UPDATE metrics SET n = #{delta} + over <if test="ids">RETURNING id</if></update>
+            </mapper>
+            XML;
+        $mapping = (new MappingCompiler())->compileXml(str_replace('TARGET', $dialect?->value ?? 'Auto', $xml), dialect: $dialect);
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE metrics (id INT, n INT, over INT, tenant_id INT, enabled INT, deleted_at INT)');
+        $db->insert('INSERT INTO metrics VALUES (1, 2, 7, 1, 1, NULL), (2, 8, 9, 2, 1, NULL),'
+            . ' (3, 5, 4, 1, 0, NULL), (4, 6, 3, 1, 1, 1)');
+        $head = 'SELECT SUM(n) AS total FROM metrics AS over';
+        $tail = ' HAVING COUNT(*) > 0 LIMIT 1';
+        $filtered = $head . ' WHERE tenant_id = :org AND enabled = :flag AND deleted_at IS NULL';
+        $expected = $db->select($filtered . $tail, ['org' => 1, 'flag' => 1]);
+        self::assertSame([['total' => 2]], $expected);
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+
+        self::assertSame([['total' => 21]], $access->allRows());
+        self::assertSame($expected, $access->total(org: 1, flag: 1));
+        self::assertSame($expected, $access->conditional(bounded: true, org: 1, flag: 1));
+        self::assertSame($expected, $access->conditional(bounded: false, org: 1, flag: 1));
+        self::assertSame([$head . $tail, $filtered . $tail, $filtered . $tail, $filtered], array_column($calls, 0));
+        for ($i = 1; $i <= 3; ++$i) {
+            self::assertEquals(['flag' => 1, 'org' => 1], $calls[$i][1]);
+        }
+        self::assertNull($mapping->statement('total')->sql->primary->deferred);
+        self::assertNotNull($mapping->statement('conditional')->sql->primary->deferred);
+        $access->copy(org: 1);
+        $access->change(delta: 2, org: 2, ids: true);
+        self::assertSame(['UPDATE metrics SET n = over WHERE tenant_id = :org RETURNING id', ['org' => 1]], $calls[4]);
+        self::assertSame(['UPDATE metrics SET n = :delta + over WHERE tenant_id = :org RETURNING id',
+            ['delta' => 2, 'org' => 2]], $calls[5]);
+        self::assertCount(6, $calls);
+        self::assertSame([7, 11, 4, 3], array_column($db->select('SELECT n FROM metrics ORDER BY id'), 'n'));
+    }
+
+    /**
+     * @group security
+     * @dataProvider executableComments
+     */
+    public function testEveryApplicableDialectChecksTheOriginalPredicate(
+        string $query,
+        ?SqlDialect $target,
+    ): void {
+        $xml = <<<XML
+<mapper namespace="Test\\Generated\\ExecutableScope" tenantColumn="tenant_id" tenantParam="tenant">
+  {$query}
+</mapper>
+XML;
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('ambiguous mysql SQL');
+        (new MappingCompiler())->compileXml($xml, dialect: $target);
+    }
+
+    public static function executableComments(): iterable
+    {
+        foreach (['/*! OR id = 2 */', '/*M! OR id = 2 */'] as $comment) {
+            foreach ([null, SqlDialect::MySql, SqlDialect::MariaDb] as $target) {
+                $name = ($target?->value ?? 'auto') . ' ' . $comment;
+                yield "read $name" => [
+                    '<select id="read" resultType="array">SELECT id FROM samples WHERE id = #{id} ' . $comment . '</select>', $target,
+                ];
+                yield "write $name" => [
+                    '<update id="write">UPDATE samples SET n = #{value} WHERE id = #{id} ' . $comment . '</update>', $target,
+                ];
+                yield "filter $name" => [
+                    '<select id="read" resultType="array" globalFilter="id = 1 ' . $comment . '">SELECT id FROM samples</select>', $target,
+                ];
+                yield "filter after visible OR $name" => [
+                    '<select id="read" resultType="array" globalFilter="id = 1 OR id = 2 ' . $comment . '">SELECT id FROM samples</select>', $target,
+                ];
+                yield "only filter $name" => [
+                    '<select id="read" resultType="array" applyTenantScope="false" globalFilter="id = 1 ' . $comment
+                    . '">SELECT id FROM samples</select>', $target,
+                ];
+            }
+        }
+    }
+
+    public function testConditionalCommentRequiresKnownSyntaxOnlyWhenIncluded(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\ConditionalComment" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">
+    SELECT id FROM samples WHERE id = #{id}<if test="note"> /*M! OR id = 2 */</if>
+  </select>
+</mapper>
+XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $client = $this->createMock(Client::class);
+        $client->expects(self::once())->method('select')
+            ->with('SELECT id FROM samples WHERE id = :id AND tenant_id = :tenant', ['id' => 1, 'tenant' => 2])
+            ->willReturn([]);
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($registry);
+        self::assertSame([], $access->read(id: 1, tenant: 2, note: false));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('ambiguous portable SQL');
+        $access->read(id: 1, tenant: 2, note: true);
+    }
+
+    public function testQuotedCommentMarkersDoNotRequireDialectSelection(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\QuotedPolicy" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">
+    SELECT id FROM samples WHERE label = '/*! OR id = 2 */' OR label = '/*M! OR id = 3 */'
+  </select>
+  <select id="filtered" resultType="array" globalFilter="label = '/*! OR id = 2 */'">
+    SELECT id FROM samples <if test="ordered">ORDER BY id</if>
+  </select>
+</mapper>
+XML);
+        $plan = $mapping->statement('read')->sql;
+        self::assertSame([], $plan->alternatives);
+        self::assertFalse($mapping->statement('filtered')->sql->useClientSyntax);
+        self::assertSame([], $mapping->statement('filtered')->sql->alternatives);
+        self::assertSame("SELECT id FROM samples WHERE (label = '/*! OR id = 2 */' OR label = '/*M! OR id = 3 */')"
+            . ' AND tenant_id = :tenant', $plan->primary->sql);
+    }
+
+    public function testFixedPostgresAndSqliteTreatTheSameFilterAsPlainComment(): void
+    {
+        foreach ([SqlDialect::PgSql, SqlDialect::Sqlite] as $target) {
+            $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\PlainComments" globalFilter="active = 1 /*! OR id = 2 */">
+  <select id="read" resultType="array">SELECT id FROM samples WHERE id = #{id}</select>
+</mapper>
+XML, dialect: $target);
+            $plan = $mapping->statement('read')->sql;
+            self::assertFalse($plan->useClientSyntax);
+            self::assertSame('SELECT id FROM samples WHERE id = :id AND active = 1 /*! OR id = 2 */', $plan->primary->sql);
+        }
+    }
+
     public function testOffsetColumnAndPaginationWithATenantFilter(): void
     {
         $clients = new ClientRegistry();
@@ -87,7 +253,8 @@ XML, dialect: SqlDialect::MySql);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
         $access = new $mapping->symbols->dataAccess($clients);
-        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)'] as $suffix) {
+        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)',
+            'WHERE id = 1 /*! OR id = 2 */', 'WHERE id = 1 /*M! OR id = 2 */'] as $suffix) {
             try {
                 $access->read(tenant: 2, suffix: $suffix);
                 self::fail('Expected a composition error');

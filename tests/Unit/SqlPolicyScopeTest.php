@@ -8,6 +8,21 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlPolicyScopeTest extends TestCase
 {
+    /** @group security */
+    public function testSetOperatorsBelongInsideSubqueries(): void
+    {
+        $nested = 'id IN (SELECT first_id FROM pairs UNION SELECT last_id FROM pairs)';
+        self::assertSame($nested, (new SqlPolicyScope($nested))->getWhereClause());
+        foreach (['UNION', 'INTERSECT', 'EXCEPT'] as $operator) {
+            try {
+                new SqlPolicyScope("active = 1 {$operator} SELECT 1");
+                self::fail('Accepted a set operator in a predicate');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('predicate', $error->getMessage());
+            }
+        }
+    }
+
     public function testRejectsNumericBindingKeys(): void
     {
         $this->expectException(\InvalidArgumentException::class);

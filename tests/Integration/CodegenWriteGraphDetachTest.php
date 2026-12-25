@@ -29,7 +29,8 @@ final class CodegenWriteGraphDetachTest extends TestCase
         $this->assertStringContainsString('$this->executeDetachUserProjectsDml(', $deleteBlock);
         $this->assertStringContainsString('$this->executeDetachUserProjectDml(', $deleteBlock);
         $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
-        $this->assertStringContainsString('identityStore->remove', $deleteBlock);
+        self::assertStringContainsString("context->invalidateWrite('Archetype\\\\Codegen\\\\Relations\\\\ExampleDetach\\\\User', \$__key, \$__tx)", $deleteBlock);
+        self::assertStringContainsString('TransactionScope::activeHooks($__relationTx)', $deleteBlock);
         $this->assertStringContainsString(
             '$this->executeDetachUserProjectsDml($entity, \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\')',
             $deleteBlock

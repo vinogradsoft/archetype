@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Stock">
+  <propertyMap id="Fields" type="stdClass">
+    <property name="units" cast="strict:int"/>
+  </propertyMap>
+  <writeMap id="Stock" type="stdClass" propertyMap="Fields">
+    <field property="units" column="quantity"/>
+  </writeMap>
+  <insert id="store" writeMap="Stock" writeParam="row">
+    INSERT INTO stock (quantity) VALUES (#{row.quantity})
+  </insert>
+</mapper>

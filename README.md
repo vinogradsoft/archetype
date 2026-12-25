@@ -2,6 +2,8 @@
 
 > [!WARNING]
 > **Pre-release software.** Archetype is under active development. APIs, mappings and generated code can change between commits. Use a disposable database for evaluation. Avoid production data until a stable release.
+>
+> We test Archetype on Linux. Windows is untested and currently unsupported.
 
 [English documentation](docs/en/index.md) · [Документация на русском](docs/ru/index.md) · [Contributing](CONTRIBUTING.md)
 

@@ -6,7 +6,6 @@ namespace Archetype\Mapper;
 use Archetype\Cache\L2CacheApi;
 use Archetype\Cache\SessionEntityCaches;
 use Archetype\Database\TransactionExecutor;
-use Archetype\Database\TransactionHookExecutor;
 use Archetype\Database\TransactionScope;
 
 /** One identity map and its change-tracking snapshots for a single session. */
@@ -19,10 +18,18 @@ final class SessionContext
     /** @internal No registry or dispatch on writes without entity caching. */
     public private(set) ?SessionEntityCaches $entityCaches = null;
 
-    public function __construct()
-    {
+    public function __construct(
+        public readonly int|string|bool|float|null $tenant = null,
+        public private(set) int|string|bool|float|null $actor = null,
+    ) {
         $this->identityMap = new SharedIdentityMap();
-        $this->snapshotMap = new SharedSnapshotMap();
+        $this->snapshotMap = new SharedSnapshotMap($this->identityMap);
+    }
+
+    /** Change the actor for future operations. A different tenant needs its own session. */
+    public function setActor(int|string|bool|float|null $actor): void
+    {
+        $this->actor = $actor;
     }
 
     /** @internal A lookup can reuse objects loaded by any mapper in this session. */
@@ -40,17 +47,10 @@ final class SessionContext
         ($this->entityCaches ??= new SessionEntityCaches())->register($type, $mapper, $evict);
     }
 
-    private static function requireHooks(TransactionExecutor $tx): void
-    {
-        if (!$tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-            throw new \LogicException('Direct writes with managed state require transaction hooks.');
-        }
-    }
-
     /** @internal Check rollback support before sending any managed write to the client. */
     public function directWriteScope(string $type, ?string $key, TransactionExecutor $tx): TransactionScope
     {
-        self::requireHooks($tx);
+        TransactionScope::activeHooks($tx);
         $scope = new TransactionScope($tx);
         if ($scope->level > 0) {
             // A listener can commit before the client returns. Pin invalidation to the original scope.
@@ -83,6 +83,20 @@ final class SessionContext
         }
         $this->identityMap->remove($type, $key, $tx);
         $this->snapshotMap->remove($type, $key, $tx);
+    }
+
+    /** @internal Even an absent key needs rollback tracking if it can be reloaded in this transaction. */
+    public function needsWriteInvalidation(TransactionExecutor $tx): bool
+    {
+        return $this->entityCaches !== null || !$this->identityMap->isEmpty()
+            || !$this->snapshotMap->isEmpty() || $tx->getLevel() > 0;
+    }
+
+    /** @internal The statement changed a row without confirming a complete managed snapshot. */
+    public function invalidateWrite(string $type, ?string $key, TransactionExecutor $tx): void
+    {
+        $this->discardManaged($type, $key, $tx);
+        $this->entityCaches?->evictAfterCommit($type, $key, $tx);
     }
 
     /**
@@ -145,6 +159,9 @@ final class SessionContext
             // A graph can leave only a snapshot. Forget the affected fields in that case,
             // retaining independent evidence such as an explicitly null collection owner.
             $this->snapshotMap->put($type, $key, $tracked === null ? [] : $values, $fields, $tx);
+            if ($tracked !== null) {
+                $this->snapshotMap->recordWritten($tracked, $values, $fields, $tx);
+            }
             return;
         }
         $this->discardManaged($type, $key, $tx);
@@ -154,7 +171,7 @@ final class SessionContext
      * @internal Fallback for direct SQL without a proven key. Clear again after rollback
      * in case the application reloaded rows while the transaction was open.
      * @param list<string> $types Identity types mapped by the writer.
-     * @return (\Closure():void)|null
+     * @return (\Closure(bool=):void)|null Pass false if a batch did not attempt any changes.
      */
     public function prepareInvalidation(array $types, TransactionExecutor $tx): ?\Closure
     {
@@ -165,19 +182,64 @@ final class SessionContext
         if ($targets === []) {
             return null;
         }
-        self::requireHooks($tx);
+        $hooks = TransactionScope::activeHooks($tx);
+        $scope = $hooks?->getScopeId();
+        $keys = null;
+        if ($hooks !== null) {
+            foreach ($targets as $type => $_) {
+                $this->entityCaches?->reserve($type, $hooks, $keys);
+            }
+        }
         $clear = function () use ($targets): void {
             foreach ($targets as $type => $_) {
                 $this->discardManaged($type, null, null);
             }
         };
-        return function () use ($clear, $targets, $tx): void {
-            $clear();
-            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-                $tx->addAfterRollbackCallback($clear);
+        return function (bool $attempted = true) use ($clear, $targets, $tx, $hooks, $scope, &$keys): void {
+            if (!$attempted) {
+                $keys = [];
+                return;
             }
-            foreach ($targets as $type => $_) {
-                $this->entityCaches?->evictAfterCommit($type, null, $tx);
+            $clear();
+            if ($hooks === null) {
+                // Reading an input generator can start a transaction.
+                $hooks = TransactionScope::activeHooks($tx);
+                foreach ($targets as $type => $_) {
+                    $this->entityCaches?->evictAfterCommit($type, null, $hooks);
+                }
+            } elseif ($hooks->getScopeId() !== $scope) {
+                return;
+            }
+            $hooks?->addAfterRollbackCallback($clear);
+        };
+    }
+
+    /**
+     * @internal A graph batch knows the identity at each SQL position.
+     * @param list<string> $keys
+     * @return \Closure(array<int, true>):void Positions to discard, including an uncertain last call.
+     */
+    public function prepareBatchInvalidation(string $type, array $keys, TransactionExecutor $tx): \Closure
+    {
+        $hooks = TransactionScope::activeHooks($tx);
+        $scope = $hooks?->getScopeId();
+        if ($hooks !== null) {
+            $this->entityCaches?->reserve($type, $hooks, $keys);
+        }
+        return function (array $written) use ($type, &$keys, $hooks, $scope, $tx): void {
+            if ($written === []) {
+                $keys = [];
+                return;
+            }
+            if (count($keys) !== count($written)) {
+                $keys = array_intersect_key($keys, $written);
+            }
+            $journal = $hooks !== null && $hooks->getScopeId() !== $scope ? null : $tx;
+            foreach ($keys as $key) {
+                $this->discardManaged($type, $key, $journal);
+                if ($hooks === null) {
+                    $this->entityCaches?->evictAfterCommit($type, $key, null);
+                }
             }
         };
     }
@@ -186,8 +248,9 @@ final class SessionContext
      * @internal Complete a narrower read without replacing the object or accepting pending edits as clean.
      * @param array<string, true> $properties
      * @param array<string, mixed> $row
-     * @param \Closure(object, array<string, mixed>, string, array<string, true>):void $hydrate
-     * @param \Closure(object):array<string, mixed> $snapshot
+     * @param \Closure(object, array<string, mixed>, string, array<string, true>):array<string, mixed> $hydrate
+     * @param callable(object):array<string, mixed> $snapshot
+     * @param list<string> $completionProperties Slots a setter or hook may assign as a side effect.
      */
     public function completeRead(
         string $type,
@@ -197,14 +260,37 @@ final class SessionContext
         array $row,
         string $prefix,
         \Closure $hydrate,
-        \Closure $snapshot,
+        callable $snapshot,
         ?TransactionScope $scope,
+        array $completionProperties = [],
     ): void {
         $original = $this->snapshotMap->get($type, $key)
             ?? throw new \LogicException("Cannot complete a partial read of {$type} without a snapshot.");
         try {
-            $hydrate($entity, $row, $prefix, $this->snapshotMap->loadedProperties($entity));
-            $updated = $original + $snapshot($entity);
+            $known = $this->snapshotMap->projection($entity) ?? [];
+            $missing = array_diff_key($properties, $known);
+            $edits = $this->snapshotMap->unloadedEdits($entity, $missing);
+            $untouched = [];
+            $restore = null;
+            if ($completionProperties !== []) {
+                // Only take a new baseline for slots that were still clean before the setter ran.
+                $other = array_diff_key(array_fill_keys($completionProperties, true), $missing);
+                $unknown = array_diff_key($other, $known);
+                $untouched = array_diff_key($unknown, $this->snapshotMap->unloadedEdits($entity, $unknown));
+                $protect = $edits + array_diff_key($other, $untouched);
+                if ($protect !== []) {
+                    $restore = SnapshotProperties::preserve($entity, $protect);
+                }
+            }
+            try {
+                $values = $hydrate($entity, $row, $prefix, $known + $edits);
+            } finally {
+                if ($restore !== null) {
+                    $restore();
+                }
+            }
+            // Retain earlier baselines, replace attach defaults and compare skipped edits to the actual row.
+            $updated = array_diff_key($original, $missing, $untouched) + array_intersect_key($values, $edits) + $snapshot($entity);
             $scope?->assertCurrent();
         } catch (\Throwable $error) {
             $this->identityMap->discard($type, $key, $entity);
@@ -216,7 +302,7 @@ final class SessionContext
             $this->snapshotMap->discard($type, $key, $scope->executor);
         }
         $this->snapshotMap->put($type, $key, $updated);
-        $this->snapshotMap->recordLoaded($entity, $properties);
+        $this->snapshotMap->recordLoaded($entity, $properties, $snapshot, array_keys($untouched));
     }
 
     // A shallow clone would create a second owner of the same maps.

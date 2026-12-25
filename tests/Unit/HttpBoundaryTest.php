@@ -11,7 +11,6 @@ use Archetype\Database\HttpTransportInterface;
 use Archetype\Database\HttpTransportResponse;
 use Archetype\Database\NativeHttpTransport;
 use Archetype\Database\OAuth2ClientCredentialsTokenProvider;
-use Archetype\Database\ObjectHttpTransportBridge;
 use Archetype\Database\SimpleHttpAccess;
 use Archetype\Database\TokenProvider;
 use PHPUnit\Framework\TestCase;
@@ -60,7 +59,7 @@ final class HttpBoundaryTest extends TestCase
 
     public function testInvalidListsAreRejectedByFactoryValidatorAndPolicy(): void
     {
-        foreach ([false, 0, [1], 'api.example.test, bad', ["api.\nexample.test"], ['*']] as $raw) {
+        foreach ([false, 0, [1], 'api.example.test, bad', ["api.\nexample.test"], ['*'], ['-api.test']] as $raw) {
             $config = ['host_allowlist' => $raw] + self::CONFIG;
             self::assertStringStartsWith('host_allowlist', HttpClientPolicy::productionViolation($config));
             $error = $this->failure(fn() => HttpSecurityValidator::normalizeHostAllowlist($raw, 'example'));
@@ -75,6 +74,20 @@ final class HttpBoundaryTest extends TestCase
         self::assertSame('base_uri must include valid host', HttpClientPolicy::productionViolation($config));
     }
 
+    public function testControlPrefixesAreInvalidForBothRequestTypes(): void
+    {
+        $uri = 'https://-api.example.test';
+        foreach ([
+            'base_uri' => ['base_uri' => $uri],
+            'oauth.token_url' => ['oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'token_url' => $uri]],
+        ] as $field => $overrides) {
+            $config = $overrides + self::CONFIG;
+            self::assertSame("{$field} must include valid host", HttpClientPolicy::productionViolation($config));
+            self::assertStringContainsString("{$field} host '-api.example.test' is invalid",
+                $this->failure(fn() => $this->factory()->create('api', $config)));
+        }
+    }
+
     public function testUnlistedHostsHaveTheSameLabelLimitsAsOtherInvalidInput(): void
     {
         $host = implode('.', array_fill(0, 6, str_repeat('a', 50)));
@@ -87,6 +100,7 @@ final class HttpBoundaryTest extends TestCase
             "Http client 'api' host_allowlist contains invalid host '" . substr($host, 0, 256) . "...'",
             $this->failure(fn() => $this->factory()->create('api', $config)),
         );
+        $host = implode('.', array_fill(0, 4, str_repeat('a', 50)));
         foreach (['base_uri', 'oauth.token_url'] as $field) {
             $config = self::CONFIG;
             if ($field === 'base_uri') {
@@ -99,30 +113,27 @@ final class HttpBoundaryTest extends TestCase
                 HttpClientPolicy::productionViolation($config),
             );
             self::assertStringContainsString(
-                "{$field} host '" . substr($host, 0, 256) . "...' is not in host_allowlist",
+                "{$field} host '{$host}' is not in host_allowlist",
                 $this->failure(fn() => $this->factory()->create('api', $config)),
             );
         }
     }
 
-    public function testInvalidPortKeepsTheLocationWithoutExposingTheCredentialsOrQuery(): void
+    public function testInvalidPortOmitsTheUnparseableLocation(): void
     {
         $config = ['base_uri' => 'https://user:password@api.example.test:invalid/db?extra=value#data'] + self::CONFIG;
         self::assertSame('base_uri must be absolute https URI in production', HttpClientPolicy::productionViolation($config));
         self::assertSame(
-            "Http client 'api' base_uri is invalid URI: https://<redacted>@api.example.test:invalid/db",
+            "Http client 'api' base_uri is invalid URI: <redacted>",
             $this->failure(fn() => $this->factory()->create('api', $config)),
         );
     }
 
-    public function testBothTransportsRequireAHostAsWellAsAnHttpScheme(): void
+    public function testBothRequestTypesRequireAHostAsWellAsAnHttpScheme(): void
     {
-        $native = new NativeHttpTransport(static fn() => ['statusCode' => 200, 'body' => '[]']);
-        $bridge = new ObjectHttpTransportBridge(new class {
-            public function post(): never { TestCase::fail('Unexpected bridge request'); }
-        });
-        foreach ([$native, $bridge] as $transport) {
-            $error = $this->failure(fn() => $transport->postForm('https:/no-host?private', [], [], 1));
+        $native = new NativeHttpTransport(static fn() => self::fail('Unexpected native request'));
+        foreach (['postJson' => '{}', 'postForm' => []] as $method => $body) {
+            $error = $this->failure(fn() => $native->$method('https:/no-host?private', [], $body, 1));
             self::assertStringContainsString('supports only absolute http(s) URIs', $error);
             self::assertStringNotContainsString('private', $error);
         }
@@ -196,7 +207,7 @@ final class HttpBoundaryTest extends TestCase
 
     public static function headerBoundaries(): iterable
     {
-        foreach (['client', 'bridge-json', 'bridge-form', 'native-json', 'native-form', 'factory', 'policy'] as $boundary) {
+        foreach (['client', 'native-json', 'native-form', 'factory', 'policy'] as $boundary) {
             yield $boundary => [$boundary];
         }
     }
@@ -207,13 +218,8 @@ final class HttpBoundaryTest extends TestCase
         $transport = $this->createMock(HttpTransportInterface::class);
         $transport->expects(self::never())->method('postJson');
         $native = new NativeHttpTransport(static fn() => self::fail('Unexpected native request'));
-        $bridge = new ObjectHttpTransportBridge(new class {
-            public function post(): never { TestCase::fail('Unexpected bridge request'); }
-        });
         $check = fn(array $headers) => match ($boundary) {
             'client' => (new HttpClient($transport, new SimpleHttpAccess('api', self::URI, $headers)))->select('SELECT 1'),
-            'bridge-json' => $bridge->postJson(self::URI, $headers, '{}', 1),
-            'bridge-form' => $bridge->postForm(self::URI, $headers, [], 1),
             'native-json' => $native->postJson(self::URI, $headers, '{}', 1),
             'native-form' => $native->postForm(self::URI, $headers, [], 1),
             'factory' => $this->factory()->create('api', ['headers' => $headers] + self::CONFIG),
@@ -236,23 +242,17 @@ final class HttpBoundaryTest extends TestCase
     {
         $headers = ['X-Count' => 0, 'X-Flag' => false, 'X-Empty' => null, 'X-Text' => "a\tb"];
         $expected = ['X-Count' => '0', 'X-Flag' => '', 'X-Empty' => '', 'X-Text' => "a\tb"];
-        $legacy = new class {
-            public array $options;
-            public function post(string $uri, array $options): object
-            {
-                $this->options = $options;
-                return $this;
-            }
-            public function getStatusCode(): int { return 200; }
-            public function getBody(): string { return '[]'; }
-        };
-        $config = ['headers' => $headers, 'http_client' => $legacy] + self::CONFIG;
-        self::assertNull(HttpClientPolicy::productionViolation($config));
+        $transport = $this->createMock(HttpTransportInterface::class);
+        $transport->expects(self::once())->method('postJson')
+            ->with(self::URI . '/select', $expected + ['Content-Type' => 'application/json', 'Accept' => 'application/json'])
+            ->willReturn(new HttpTransportResponse(200, '[]'));
+        self::assertNull(HttpClientPolicy::productionViolation(['headers' => $headers] + self::CONFIG));
+        $config = ['headers' => $headers, 'transport' => $transport, 'allow_private_network' => true, 'base_uri' => self::URI];
         self::assertSame([], $this->factory()->create('api', $config)->select('SELECT 1'));
-        self::assertSame($expected + ['Content-Type' => 'application/json', 'Accept' => 'application/json'], $legacy->options['headers']);
-        $native = new NativeHttpTransport(static function (string $uri, array $options): array {
+        $native = new NativeHttpTransport(static function (string $uri, array $options): int {
             self::assertSame(['X-Count: 0', 'X-Flag: ', 'X-Empty: ', "X-Text: a\tb"], $options[CURLOPT_HTTPHEADER]);
-            return ['statusCode' => 201, 'body' => 'ok'];
+            $options[CURLOPT_WRITEFUNCTION](null, 'ok');
+            return 201;
         });
         self::assertSame(201, $native->postForm(self::URI, $headers, [], 2)->statusCode);
     }
@@ -270,7 +270,7 @@ final class HttpBoundaryTest extends TestCase
 
     public static function failures(): iterable
     {
-        foreach (['native', 'bridge', 'bridge body', 'oauth', 'client', 'json'] as $boundary) {
+        foreach (['native', 'oauth', 'client', 'json'] as $boundary) {
             yield $boundary => [$boundary];
         }
     }
@@ -281,20 +281,6 @@ final class HttpBoundaryTest extends TestCase
         $uri = 'https://user:private@example.test:8443/data?other=private&token=value#private';
         $message = static fn(string $url): string => "Failed at {$url}\r\nBearer private " . str_repeat('x', 600);
         $native = new NativeHttpTransport(static fn(string $url) => throw new \RuntimeException($message($url)));
-        $bridge = new ObjectHttpTransportBridge(new class ($message, $boundary) {
-            private string $uri;
-            public function __construct(private \Closure $message, private string $boundary) {}
-            public function post(string $uri): object
-            {
-                $this->uri = $uri;
-                if ($this->boundary === 'bridge') {
-                    throw new \RuntimeException(($this->message)($uri));
-                }
-                return $this;
-            }
-            public function getStatusCode(): int { return 200; }
-            public function getBody(): never { throw new \RuntimeException(($this->message)($this->uri)); }
-        });
         $transport = $this->createStub(HttpTransportInterface::class);
         $transport->method('postForm')->willThrowException(new \RuntimeException($message($uri)));
         $transport->method('postJson')->willReturnCallback(static fn(string $url) => throw (
@@ -302,7 +288,6 @@ final class HttpBoundaryTest extends TestCase
         ));
         $error = $this->failure(fn() => match ($boundary) {
             'native' => $native->postJson($uri, [], '{}', 1),
-            'bridge', 'bridge body' => $bridge->postForm($uri, [], [], 1),
             'oauth' => (new OAuth2ClientCredentialsTokenProvider('api', $transport, $uri, 'id', 'secret'))->getToken(),
             'client', 'json' => (new HttpClient($transport, new SimpleHttpAccess('api', $uri)))->select('SELECT 1'),
         });

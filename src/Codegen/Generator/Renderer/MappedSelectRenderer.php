@@ -51,7 +51,8 @@ final readonly class MappedSelectRenderer
             $guard = "                {$scope->local('__scope')}?->assertCurrent();\n";
         }
         $data = $scope->local('data');
-        if ($shareRows) {
+        $depths = $relations->depths ?? [];
+        if ($shareRows || $depths !== []) {
             $hydrate = GeneratedNames::relationHydrator($methodName);
             if ($statement->options->stream) {
                 $row = $scope->local('row');
@@ -73,8 +74,13 @@ PHP;
             // The shared hydrator has no repository arguments. Its parameters are generated here.
             $scope = new MethodScope();
             $txParam = $identityEnabled ? ', ?\\Archetype\\Database\\TransactionExecutor ' . $scope->local('__readTx') : '';
+            $depth = '';
+            foreach ($depths as $index) {
+                $depth .= ', int ' . $scope->local('__depth' . $index) . ' = 0';
+            }
+            $return = $shareRows ? ': array' : $returnDecl;
             $header .= $relations !== null
-                ? "\n\n    private function {$hydrate}(iterable {$scope->local('data')}): array\n    {"
+                ? "\n\n    private function {$hydrate}(iterable {$scope->local('data')}{$depth}){$return}\n    {"
                 : "\n\n    private function {$hydrate}(array {$scope->local('row')}{$txParam}): object\n    {";
         } elseif ($relations !== null || (!$statement->options->stream && $statement->result->isCollection())) {
             $header .= "\n        {$data} = {$source};";
@@ -252,6 +258,7 @@ PHP;
 
 PHP;
             if ($resultMap->hasCache()) {
+                $sourceId = var_export($methodName, true);
                 $lookup .= $readTx;
                 $readTx = '';
                 $cached = $scope->fresh('__cachedRow');
@@ -260,8 +267,8 @@ PHP;
                 ));
                 $lookup .= <<<PHP
         if ({$transaction} === null && {$lookupKey} !== null && {$existing} === null) {
-            {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$lookupKey});
-            if ({$cached} !== null) {
+            {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$lookupKey}, {$sourceId});
+            if (is_array({$cached})) {
                 {$entity} = \$this->objectConstructor->{$builder}({$cached});
 {$registerHit}
                 return {$entity};
@@ -271,7 +278,7 @@ PHP;
 PHP;
                 $store = <<<PHP
         if ({$transaction} === null && {$key} !== null) {
-            \$this->l2EntityCacheStoreRow({$typeLiteral}, {$key}, {$row});
+            \$this->l2EntityCacheStoreRow({$typeLiteral}, {$key}, {$sourceId}, {$row});
         }
 
 PHP;

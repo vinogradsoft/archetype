@@ -9,6 +9,7 @@ use Archetype\Codegen\Dialect\UpsertDialect;
 use Archetype\Codegen\Dialect\UpsertDialectResolver;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
+use Archetype\Codegen\Ir\UpsertIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
 use Archetype\Util\Identifier;
@@ -48,16 +49,12 @@ final class InsertOptionsParser
         $id = $node->getAttribute('id');
         $assignToParam = $this->readOptionalNonEmptyAttribute($node, 'assignToParam');
 
-        $upsertConflictColumns = [];
-        $upsertUpdateColumns = [];
+        $conflict = null;
         if ($upsert !== null) {
-            $upsertConflictColumns = $this->parseIdentifierList(
-                $this->readOptionalNonEmptyAttribute($node, 'upsertConflict'),
-                'upsertConflict'
-            );
-            $upsertUpdateColumns = $this->parseIdentifierList(
-                $node->getAttribute('upsertUpdate'),
-                'upsertUpdate'
+            $conflict = new UpsertIr(
+                $upsert->name,
+                $this->parseIdentifierList($this->readOptionalNonEmptyAttribute($node, 'upsertConflict'), 'upsertConflict'),
+                $this->parseIdentifierList($node->getAttribute('upsertUpdate'), 'upsertUpdate'),
             );
         } elseif ($node->hasAttribute('upsertConflict') || $node->hasAttribute('upsertUpdate')) {
             throw new MappingException("upsertConflict/upsertUpdate require upsert for <insert id=\"{$id}\">");
@@ -80,9 +77,7 @@ final class InsertOptionsParser
             selectKey: $this->buildSelectKey($selectKeyNode, $textSubstitution, $insertKeyFromParam, $insertKeyProperty),
             returning: $insertReturning,
             assignToParam: $assignToParam,
-            upsertDialect: $upsert?->name,
-            upsertConflictColumns: $upsertConflictColumns,
-            upsertUpdateColumns: $upsertUpdateColumns,
+            upsert: $conflict,
             policyValues: $policyValues,
         );
     }
@@ -90,24 +85,21 @@ final class InsertOptionsParser
     /** @return list<string> */
     private function parseIdentifierList(?string $raw, string $attribute): array
     {
-        if ($raw === null) {
-            return [];
-        }
-        $items = array_map('trim', explode(',', $raw));
-        $items = array_values(array_filter($items, static fn(string $item): bool => $item !== ''));
-        if ($items === []) {
+        if ($raw === null || trim($raw) === '') {
             return [];
         }
         $seen = [];
         $result = [];
-        foreach ($items as $item) {
+        foreach (explode(',', $raw) as $item) {
+            $item = trim($item);
             if (!Identifier::isValid($item)) {
                 throw new MappingException("Invalid identifier '{$item}' in {$attribute}");
             }
-            if (isset($seen[$item])) {
+            $key = strtolower($item);
+            if (isset($seen[$key])) {
                 continue;
             }
-            $seen[$item] = true;
+            $seen[$key] = true;
             $result[] = $item;
         }
         return $result;

@@ -11,9 +11,18 @@ class RedisRegion implements Region
         protected readonly \Redis $redis,
         protected readonly string $name,
         string $kind,
-        string $namespace = 'archetype:l2'
+        string $namespace
     ) {
+        self::requireRawValues($redis);
         $this->keySpace = new RegionKeySpace($kind, $name, $namespace);
+    }
+
+    /** @internal The application owns the client and can change its options after construction. */
+    public static function requireRawValues(\Redis $redis): void
+    {
+        if ($redis->getOption(\Redis::OPT_SERIALIZER) !== \Redis::SERIALIZER_NONE) {
+            throw new \InvalidArgumentException('Redis L2 caching requires Redis::SERIALIZER_NONE.');
+        }
     }
 
     #[\Override]
@@ -54,6 +63,7 @@ class RedisRegion implements Region
     #[\Override]
     public function evictAll(): void
     {
+        self::requireRawValues($this->redis);
         if (!$this->redis->set($this->keySpace->versionKey(), RegionKeySpace::newVersion())) {
             throw new \RuntimeException("Failed to evict Redis region '{$this->name}'.");
         }
@@ -61,6 +71,7 @@ class RedisRegion implements Region
 
     protected function currentVersion(): string
     {
+        self::requireRawValues($this->redis);
         $versionKey = $this->keySpace->versionKey();
         $version = $this->redis->get($versionKey);
         if (is_string($version) && $version !== '') {

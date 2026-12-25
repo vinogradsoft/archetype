@@ -179,7 +179,7 @@ final class CodegenIdentityMapIntegrationTest extends TestCase
         $this->assertStringContainsString('identityStore->get', $methodBlock);
         $this->assertStringContainsString('identityStore->put', $methodBlock);
         $this->assertStringNotContainsString('MapperHelper::buildKey', $methodBlock);
-        $this->assertStringContainsString("isset(\$row['id'])", $methodBlock);
+        $this->assertStringContainsString("IdentityKey::column(\$row['id'] ??", $methodBlock);
         $this->assertStringNotContainsString('sessionContext(', $methodBlock);
     }
 }

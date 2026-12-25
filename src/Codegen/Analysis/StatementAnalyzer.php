@@ -3,20 +3,23 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Analysis;
 
-use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Sql\SqlBoundaries;
 use Archetype\Sql\SqlDml;
 use Archetype\Sql\SqlFragments;
-use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
+use Archetype\Sql\SqlScan;
 
-/** @internal One analyzer per mapper generation. Statements not used by a cached write cost nothing. */
+/** @internal Inspect writes used for collection keys, graph policies and partial updates. */
 final class StatementAnalyzer
 {
     /** @var \WeakMap<StatementIr, StatementAnalysis> */
     private \WeakMap $results;
+    /** @var \WeakMap<StatementIr, FieldTargets> */
+    private \WeakMap $masks;
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */
     public function __construct(private readonly string $mode = 'portable') {}
@@ -25,6 +28,65 @@ final class StatementAnalyzer
     {
         $this->results ??= new \WeakMap();
         return $this->results[$statement] ??= $this->inspect($statement);
+    }
+
+    /**
+     * Prove which columns an UPDATE can write, independently of old-key recovery.
+     * @return array<string, string|false>|null Target column to guard, or false for an unconditional or unknown guard.
+     */
+    public function updateTargets(StatementIr $statement): ?array
+    {
+        $nodes = $statement->sqlNodes;
+        if ($statement->inputs->hasText || $statement->inputs->textParams !== []) {
+            if ($statement->textSubstitution !== 'identifier') {
+                return null;
+            }
+            // A template without dynamic tags has already been folded into a single SQL string.
+            $nodes ??= [new SqlTextNode($statement->sql, $statement->inputs->params, $statement->inputs->textParams)];
+        }
+        if ($nodes === null) {
+            $facts = $this->analyze($statement);
+            // INSERT also has assignments. Only an actual UPDATE has a SET offset.
+            return $facts->setOffset === null || $facts->assignments === null
+                ? null : array_fill_keys(array_keys($facts->assignments), false);
+        }
+        $mask = $this->fieldTargets($statement);
+        if ($mask !== null) {
+            return $mask->analysis?->assignmentGuards;
+        }
+        // A repeated predicate can obscure the old key without changing any SET target.
+        $variants = SqlAlternatives::forUpdateTargets($nodes, $this->mode);
+        if ($variants === null) {
+            return null;
+        }
+        $targets = [];
+        foreach ($variants as $write) {
+            $columns = $write->normalizedColumns();
+            if ($columns === null) {
+                return null;
+            }
+            $targets += $columns;
+        }
+        return array_fill_keys(array_keys($targets), false);
+    }
+
+    /** Share the same proof between graph policies and per-statement write permissions. */
+    public function fieldTargets(StatementIr $statement): ?FieldTargets
+    {
+        if (isset($this->masks[$statement])) {
+            return $this->masks[$statement];
+        }
+        $hasText = $statement->inputs->hasText || $statement->inputs->textParams !== [];
+        if (!$statement->hasFieldMask() || ($hasText && $statement->textSubstitution !== 'identifier')) {
+            return null;
+        }
+        $update = FieldAssignments::update($statement->sqlNodes ?? []);
+        if ($update === null) {
+            return null;
+        }
+        $this->masks ??= new \WeakMap();
+        // A recognized mask with unknown targets must not fall back to subset expansion.
+        return $this->masks[$statement] = $this->maskedUpdate($update, targetsOnly: true) ?? new FieldTargets(null);
     }
 
     private function inspect(StatementIr $statement): StatementAnalysis
@@ -37,9 +99,12 @@ final class StatementAnalyzer
         if ($nodes === null) {
             return $this->sql($statement->sql, $parameters);
         }
-        $fields = $this->maskedUpdate($nodes, $parameters);
-        if ($fields !== null) {
-            return $fields;
+        $update = FieldAssignments::update($nodes);
+        if ($update !== null) {
+            $fields = $this->maskedUpdate($update, $parameters)?->analysis;
+            if ($fields !== null) {
+                return $fields;
+            }
         }
         $variants = SqlAlternatives::expand($nodes, $this->mode);
         if ($variants === null) {
@@ -79,91 +144,111 @@ final class StatementAnalyzer
     }
 
     /**
-     * A flat conditional SET can have thousands of subsets. Each field contributes
-     * independent assignments. The head and the WHERE must not change with the mask.
-     * @param SqlNode[] $nodes
+     * A flat conditional SET can have thousands of subsets. Parse each field against
+     * the real UPDATE target, then verify the combined assignments with every tail.
      * @param list<string> $parameters
      */
-    private function maskedUpdate(array $nodes, array $parameters): ?StatementAnalysis
-    {
-        $update = FieldAssignments::update($nodes);
-        if ($update === null) {
+    private function maskedUpdate(
+        FieldAssignments $update, array $parameters = [], bool $targetsOnly = false,
+    ): ?FieldTargets {
+        $tail = $update->literalTail();
+        if (!$targetsOnly && $tail === null) {
             return null;
         }
-        [$head, $parts, $tail] = $update;
-
-        $columns = $fields = [];
+        $head = $update->head->getSql();
+        $parts = $update->parts;
+        $columns = $fields = $guards = [];
         $body = '';
+        $leading = $targetsOnly;
+        $trailing = true;
         foreach ($parts as $i => $part) {
-            $sql = trim($part['sql']);
-            if (($i !== array_key_last($parts) && !str_ends_with($sql, ',')) || str_contains($sql, '--')) {
-                return null;
+            $sql = $part['sql'];
+            // Use the same edges as applySet(). A comment can sit outside the comma.
+            [, $code] = SqlBoundaries::fragmentEdges($sql, $this->mode);
+            $leading = $leading && ($i === 0 || str_starts_with($code, ','));
+            $trailing = $trailing && ($i === array_key_last($parts) || str_ends_with($code, ','));
+            if ((!$leading && !$trailing) || (str_contains($sql, '--') && (!$targetsOnly || $this->hasLineComment($sql)))) {
+                return new FieldTargets(null, unknownField: $part['field']);
             }
-            $result = $this->sql('UPDATE t ' . SqlFragments::applySet($sql, $this->mode), []);
-            if ($result->assignments === null || $result->whereOffset !== null) {
-                return null;
+            $write = SqlDml::parse($head . SqlFragments::applySet($sql, $this->mode), $this->mode);
+            if ($write?->kind !== 'UPDATE' || $write->setOffset !== strlen($head) || $write->whereOffset !== null
+                || ($assignments = $write->normalizedColumns()) === null) {
+                return new FieldTargets(null, unknownField: $part['field']);
             }
-            $body .= $part['sql'];
-            $columns += $result->assignments;
-            foreach ($result->assignments as $column => $_) {
-                $fields[$column] = $part['field'];
+            if ($targetsOnly) {
+                foreach ($write->columns ?? [] as $token => $_) {
+                    $guards[$token][$part['field']] = true;
+                }
+            }
+            $body .= $sql;
+            foreach ($assignments as $column => $source) {
+                // As in SqlDml, a repeated target has no unique source. Keep the
+                // target even when different keys can select it independently.
+                $columns[$column] = isset($columns[$column]) ? false : $source;
+                $guard = $fields[$column] ?? $part['field'];
+                $fields[$column] = $guard === $part['field'] ? $guard : false;
             }
         }
-        $prefix = $head->getSql() . SqlFragments::applySet($body, $this->mode);
-        $full = $this->sql($prefix . $tail->getSql(), $parameters);
-        if ($full->assignments !== $columns || $full->whereOffset === null
-            || $full->whereOffset < strlen($prefix)) {
+        $prefix = $head . SqlFragments::applySet($body, $this->mode);
+        $variants = $tail !== null
+            ? [SqlDml::parse($prefix . $tail->getSql(), $this->mode)]
+            : SqlAlternatives::forUpdateTargets($update->tail, $this->mode, $prefix);
+        if ($variants === null) {
             return null;
         }
-        return new StatementAnalysis($columns, $full->predicates, $parameters, assignmentGuards: $fields, table: $full->table);
+        $full = null;
+        foreach ($variants as $write) {
+            if ($targetsOnly && $write?->columns !== null) {
+                $extra = array_key_first(array_diff_key($write->columns, $guards));
+                if ($extra !== null || count($write->columns) !== count($guards)) {
+                    return new FieldTargets(null, extraColumn: $extra);
+                }
+            }
+            if ($write?->kind !== 'UPDATE' || $write->normalizedColumns() !== $columns
+                || ($write->whereOffset === null ? !$targetsOnly : $write->whereOffset < strlen($prefix))) {
+                return null;
+            }
+            $full = $write;
+        }
+        return $full === null ? null : new FieldTargets(new StatementAnalysis(
+            $columns, $targetsOnly ? [] : self::predicates($full), $parameters,
+            assignmentGuards: $fields, table: $full->simpleTable(foldUnquoted: $targetsOnly && $this->mode === 'standard'),
+        ), $guards);
+    }
+
+    /** A real line comment could consume the next assignment. Dashes inside a literal cannot. */
+    private function hasLineComment(string $sql): bool
+    {
+        foreach ($this->mode === 'portable' ? SqlLexicalRules::MODES : [$this->mode] as $mode) {
+            if (SqlLexer::scan($sql, SqlScan::Comments, $mode)->valid()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param list<string> $parameters */
     private function sql(string $sql, array $parameters): StatementAnalysis
     {
         $write = SqlDml::parse($sql, $this->mode);
-        if ($write === null || $write->kind === 'INSERT') {
+        if ($write === null) {
             return new StatementAnalysis(null, [], $parameters);
         }
-        $table = self::table($write);
-        $alias = SqlLexer::identifier(strtoupper($write->alias ?? $write->table));
+        $table = $write->simpleTable();
+        if ($write->kind === 'INSERT') {
+            return new StatementAnalysis($write->normalizedColumns(), [], $parameters, table: $table);
+        }
         return new StatementAnalysis(
-            $write->kind === 'UPDATE' ? self::assignments($write) : null,
-            WhereBindings::resolve($write->where, $alias),
+            $write->kind === 'UPDATE' ? $write->normalizedColumns() : null,
+            self::predicates($write),
             $parameters, $write->setOffset, $write->whereOffset, table: $table,
         );
     }
 
-    // A physical lookup can only address the simple names accepted by the read planner.
-    private static function table(SqlDml $write): ?string
+    /** @return array<string, list<string>> */
+    private static function predicates(SqlDml $write): array
     {
-        $parts = [];
-        foreach ([$write->schema, $write->table] as $name) {
-            if ($name === null) {
-                continue;
-            }
-            if (SqlLexer::identifier(strtoupper($name)) === null) {
-                return null;
-            }
-            $parts[] = SqlIdentifiers::unquoteName($name);
-        }
-        return implode('.', $parts);
-    }
-
-    /** @return array<string, string|false>|null */
-    private static function assignments(SqlDml $write): ?array
-    {
-        if ($write->columns === null) {
-            return null;
-        }
-        $columns = [];
-        foreach ($write->columns as $raw => $path) {
-            $name = SqlLexer::identifier(strtoupper($raw));
-            if ($name === null) {
-                return null;
-            }
-            $columns[$name] = isset($columns[$name]) ? false : $path;
-        }
-        return $columns;
+        $alias = SqlLexer::identifier(strtoupper($write->alias ?? $write->table));
+        return WhereBindings::resolve($write->where, $alias);
     }
 }

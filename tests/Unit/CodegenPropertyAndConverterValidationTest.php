@@ -9,6 +9,59 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenPropertyAndConverterValidationTest extends TestCase
 {
+    public static function unboundWrites(): iterable
+    {
+        yield 'missing root' => ['', '#{row.payload}'];
+        yield 'typo' => ['writeParam="other"', '#{row.payload}'];
+        yield 'not a member' => ['writeParam="row"', '#{row}'];
+        yield 'object bound as scalar too' => ['writeParam="row"', '#{row.payload}, #{row}'];
+        yield 'bulk item' => ['writeParam="row" bulkParam="row"', '#{row.payload}'];
+        yield 'collection' => [
+            'writeParam="row"',
+            '#{row.payload}, <foreach collection="row" item="e" separator=",">#{e.payload}</foreach>',
+        ];
+    }
+
+    /** @dataProvider unboundWrites */
+    public function testInterfaceFreeWriteMapNeedsAnObjectPath(string $options, string $values): void
+    {
+        $xml = <<<XML
+            <mapper namespace="App\Records">
+              <propertyMap id="Fields" type="App\Record"><property name="payload" cast="int"/></propertyMap>
+              <writeMap id="Storage" type="App\Record" propertyMap="Fields"/>
+              <insert id="save" writeMap="Storage" {$options}>INSERT INTO records VALUES ({$values})</insert>
+            </mapper>
+            XML;
+        foreach (['validateXml', 'compileXml'] as $method) {
+            try {
+                (new MappingCompiler())->$method($xml);
+                self::fail('Accepted an unbound write map');
+            } catch (MappingException $error) {
+                self::assertSame(['save', 4], [$error->statementId, $error->xmlLine]);
+                self::assertStringContainsString('writeParam', $error->description);
+                self::assertStringContainsString('Storage', $error->description);
+            }
+        }
+    }
+
+    public function testWriteMapAndPropertyMapDescribeTheSameObject(): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="App\Records">
+              <propertyMap id="Fields" type="App\Other"/>
+              <writeMap id="Storage" type="App\Record" propertyMap="Fields"/>
+            </mapper>
+            XML;
+        try {
+            (new MappingCompiler())->validateXml($xml);
+            self::fail('Accepted unrelated propertyMap');
+        } catch (MappingException $error) {
+            self::assertSame(['writeMap', 'Storage', 3], [$error->definitionKind, $error->definitionId, $error->xmlLine]);
+            self::assertStringContainsString('Fields', $error->description);
+            self::assertStringContainsString('App\Record', $error->description);
+        }
+    }
+
     public static function invalidCasts(): iterable
     {
         yield 'unknown scalar' => ['resultMap', 'integer'];

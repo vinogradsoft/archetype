@@ -27,6 +27,28 @@ final class DiagnosticsCommandRuntimeOutputTest extends TestCase
         self::assertStringNotContainsString('SQL validation OK', $display);
     }
 
+    /** @group security */
+    public function testEveryRuntimeMetricStaysOnItsOwnLine(): void
+    {
+        $name = "Ветер<info>\nВосток\u{0085}";
+        $metrics = [
+            'statementCache' => [$name => ['enabled' => true]],
+            'returning' => [$name => ['status' => "ok\tA", 'driver' => "pg\r1", 'detail' => '<comment>test</comment>']],
+            'capabilities' => [$name => []],
+            'transactionExecutor' => [$name => ['name' => "default\x1B"]],
+        ];
+        $method = new \ReflectionMethod(DiagnosticsCommand::class, 'writeRuntimeSummary');
+        foreach ([true, false] as $decorated) {
+            $output = new BufferedOutput(decorated: $decorated);
+            $method->invoke(new DiagnosticsCommand(), $output, $metrics);
+            $text = $output->fetch();
+            self::assertSame(4, substr_count($text, '    - Ветер<info>\nВосток\u0085: '));
+            self::assertStringContainsString('status=ok\tA, mode=auto, strict=false, driver=pg\r1, detail=<comment>test</comment>', $text);
+            self::assertStringContainsString('name=default\x1B, tx=unknown', $text);
+            self::assertSame(9, substr_count($text, "\n"));
+        }
+    }
+
     public function testWriteRuntimeSummaryPrintsReturningAndStatementCache(): void
     {
         $command = new DiagnosticsCommand();

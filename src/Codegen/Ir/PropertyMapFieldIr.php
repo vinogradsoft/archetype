@@ -37,4 +37,9 @@ final class PropertyMapFieldIr
     {
         return $this->cast;
     }
+
+    public function hasConversion(): bool
+    {
+        return $this->converter !== null || $this->cast !== null;
+    }
 }

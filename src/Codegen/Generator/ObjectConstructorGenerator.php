@@ -104,9 +104,9 @@ PHP;
         $methodName = $names->hydrate;
         if ($discriminator === null) {
             return <<<PHP
-    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): void
+    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): array
     {
-        (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);
+        return (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);
     }
 PHP;
         }
@@ -116,13 +116,13 @@ PHP;
             $lines[] = "if (\$obj::class !== {$type}::class) {";
             $lines[] = "    throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
             $lines[] = "}";
-            $lines[] = "(\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);";
+            $lines[] = "return (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);";
         } else {
             $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$methodName}: ' . (string)\$__disc);";
         }
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): void
+    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): array
     {
 {$body}
     }
@@ -173,10 +173,7 @@ PHP;
                 $lines[] = "    if (\$obj::class !== {$type}::class) {";
                 $lines[] = "        throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
                 $lines[] = "    }";
-                if (!$checkOnly) {
-                    $lines[] = "    \$this->{$method}(\$obj, \$row, \$prefix, \$loaded);";
-                }
-                $lines[] = "    return;";
+                $lines[] = $checkOnly ? '    return;' : "    return \$this->{$method}(\$obj, \$row, \$prefix, \$loaded);";
             } else {
                 $method = $this->context->methods($target)->build;
                 $lines[] = "    return \$this->{$method}(\$row, \$prefix);";
@@ -248,10 +245,17 @@ PHP;
         $writer->addLines($readonly);
         $writer->addLines($assignments);
         $writer->addLines($this->renderAssignedIds($plan));
+        // A wider read can preserve local edits. Return converted row values for the snapshot
+        // without assigning those fields or invoking an application converter twice.
+        $writer->line('return $loaded === [] ? [] : [');
+        foreach ($plan->properties as $property => $_) {
+            $writer->line('    ' . var_export($property, true) . ' => ' . $this->fieldValueVar($property) . ',');
+        }
+        $writer->line('];');
         $body = $writer->toString();
         $parameters = '(object $obj, array $row, string $prefix, array $loaded = [])';
         if ($builders === null) {
-            return $this->renderUnboundClosure($names->hydrator, $parameters . ': void', $body);
+            return $this->renderUnboundClosure($names->hydrator, $parameters . ': array', $body);
         }
         $type = '\\' . ltrim($plan->map->getType(), '\\');
         $setup = '';
@@ -270,7 +274,7 @@ PHP;
     private function {$names->hydrator}(): \\Closure
     {
 {$setup}        return self::\${$names->hydrator} {$assignment} \\Closure::bind(
-            static function {$parameters}{$use}: void {
+            static function {$parameters}{$use}: array {
 {$body}
             },
             null,
@@ -381,9 +385,6 @@ PHP;
                 }
                 $conversions[] = '}';
             }
-            if ($access->preserveIdentity) {
-                $conversions[] = "\$original_{$property} = {$value};";
-            }
             if ($field->isRequired()) {
                 $conversions[] = "if ({$value} === null) {";
                 $conversions[] = "    throw new \\RuntimeException('Missing required field: {$property}');";
@@ -420,12 +421,14 @@ PHP;
     {
         $map = $plan->map;
         $lines = [];
-        foreach ($map->getIdProperties() as $property) {
+        $columns = $map->getIdColumns();
+        foreach ($map->getIdProperties() as $index => $property) {
             if (!$plan->properties[$property]->checkIdentity
                 && !($constructing && in_array($property, $plan->constructor ?? [], true))) {
                 continue;
             }
-            $value = $plan->properties[$property]->preserveIdentity ? '$original_' . $property : $this->fieldValueVar($property);
+            // A constructor or setter can mutate even a value object that was passed by value.
+            $value = '$row[$prefix . ' . var_export($columns[$index], true) . ']';
             $actual = $this->access->renderIdentityRead($map, '$obj', $property);
             array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
         }

@@ -43,6 +43,26 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
         yield 'with entity region' => [true];
     }
 
+    public function testUnsupportedCachedIdIsAMissAndTheValidRowIsPublishedAgain(): void
+    {
+        foreach ([true, 1.0, [1]] as $invalid) {
+            [$mapper, $client, , $work, $region] = $this->lookupContext(true);
+            $mapper->getUser(1);
+            $entry = $region->get('1');
+            self::assertSame(1, $entry['row']['id']);
+            $work->clearManagedState();
+            $entry['meta']['id']['id'] = $entry['row']['id'] = $invalid;
+            $entry['row']['name'] = 'invalid';
+            $region->put('1', $entry, 0);
+            $user = $mapper->getUser(1);
+            self::assertSame('original', MapperHelper::readKey($user, 'name'));
+            self::assertSame(2, $client->selectCount());
+            self::assertSame(1, $region->get('1')['row']['id']);
+            self::assertSame($user, $mapper->getUser(1));
+            self::assertSame(2, $client->selectCount());
+        }
+    }
+
     /** @dataProvider cacheModes */
     public function testExplicitLookupAndOrdinarySqlHaveDifferentDeletionVisibility(bool $cached): void
     {

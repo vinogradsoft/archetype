@@ -13,6 +13,14 @@ use Archetype\Sql\SqlScan;
 /** @internal Embeds query objects and their bindings for the query builder and generated SQL. */
 final class QueryInterpolation
 {
+    public static function assertDialect(BindableQuery $query, string $dialect): void
+    {
+        $source = $query->dialect;
+        if ($dialect !== 'portable' && $source !== null && $source->lexerMode() !== $dialect) {
+            throw new \RuntimeException("Query dialect {$source->value} is incompatible with {$dialect} SQL");
+        }
+    }
+
     /**
      * Give a nested query its own set of placeholders. Rewrite all names in one
      * pass so generated names cannot be mistaken for another source key.
@@ -25,14 +33,13 @@ final class QueryInterpolation
         array &$bind,
         string $dialect = 'portable',
     ): string {
+        self::assertDialect($query, $dialect);
         $sql = (string)$query;
         $keys = [];
         $pending = [];
         foreach ($query->getBindParams() as $key => $value) {
-            $name = str_starts_with($key, ':') ? substr($key, 1) : $key;
-            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $name) !== 1) {
-                throw new \InvalidArgumentException("Invalid subquery parameter '{$key}'");
-            }
+            $name = SqlParameters::bindingName($key)
+                ?? throw new \InvalidArgumentException("Invalid subquery parameter '{$key}', expected name or :name");
             $target = $prefix . $name;
             if (isset($keys[$name]) || SqlParameters::hasBinding($target, $bind)) {
                 throw new \RuntimeException("Subquery parameter '{$target}' collides with an existing binding");
@@ -89,6 +96,9 @@ final class QueryInterpolation
         if ($mode === 'none') {
             throw new \RuntimeException('Text substitution is disabled');
         }
+        if ($mode === 'identifier') {
+            return SqlIdentifiers::textList($value);
+        }
         if (is_array($value)) {
             $parts = [];
             foreach ($value as $item) {
@@ -112,13 +122,10 @@ final class QueryInterpolation
             $value = (string)$value;
         }
 
-        if ($mode === 'identifier') {
-            return SqlIdentifiers::identifier($value);
-        } elseif ($mode !== 'raw') {
+        if ($mode !== 'raw') {
             throw new \RuntimeException("Unsupported text substitution mode: {$mode}");
         }
-        if ((str_contains($value, ':') || str_contains($value, '?')
-            || ($dialect === 'sqlite' && SqlLexicalRules::mayHaveSqliteParameters($value)))
+        if ((str_contains($value, ':') || str_contains($value, '?') || SqlLexicalRules::mayHaveParameterPrefix($value, $dialect))
             && SqlLexer::scan($value, SqlScan::RawParameters, $dialect)->valid()) {
             throw new \RuntimeException('Use BindableQuery for a text substitution with SQL parameters');
         }

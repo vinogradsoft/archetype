@@ -47,7 +47,7 @@ final readonly class CacheApiRenderer
         return implode("\n\n", [
             $this->method('containsEntity(string $type, array|int|string $id): bool', $regions === [] ? ['return false;'] : [
                 ...$normalize,
-                'return $key !== null && $this->l2EntityCacheLoadRow($type, $key) !== null;',
+                'return $key !== null && is_array($this->l2EntityCacheLoadRow($type, $key));',
             ]),
             $this->method('evictEntity(string $type, array|int|string $id): void', $regions === [] ? [] : [
                 ...$normalize,

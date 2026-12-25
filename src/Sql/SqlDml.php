@@ -9,8 +9,6 @@ namespace Archetype\Sql;
  */
 final readonly class SqlDml
 {
-    private const array MYSQL_UPDATE_MODIFIERS = ['LOW_PRIORITY', 'IGNORE'];
-
     /**
      * @param array<string, string|false>|null $columns Column to direct parameter path, or false for other values.
      * @param list<string> $where Predicate tokens, excluding the surrounding clauses.
@@ -25,6 +23,40 @@ final readonly class SqlDml
         public ?int $setOffset = null,
         public ?int $whereOffset = null,
     ) {}
+
+    // A physical lookup can only address the simple names accepted by the read planner.
+    public function simpleTable(bool $foldUnquoted = false): ?string
+    {
+        $parts = [];
+        foreach ([$this->schema, $this->table] as $name) {
+            if ($name === null) {
+                continue;
+            }
+            if (SqlLexer::identifier(strtoupper($name)) === null) {
+                return null;
+            }
+            $plain = SqlIdentifiers::unquoteName($name);
+            $parts[] = $foldUnquoted && $plain === $name ? strtolower($plain) : $plain;
+        }
+        return implode('.', $parts);
+    }
+
+    /** @return array<string, string|false>|null */
+    public function normalizedColumns(): ?array
+    {
+        if ($this->columns === null) {
+            return null;
+        }
+        $columns = [];
+        foreach ($this->columns as $raw => $path) {
+            $name = SqlLexer::identifier(strtoupper($raw));
+            if ($name === null) {
+                return null;
+            }
+            $columns[$name] = isset($columns[$name]) ? false : $path;
+        }
+        return $columns;
+    }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function parse(string $sql, string $dialect = 'portable'): ?self
@@ -51,7 +83,8 @@ final readonly class SqlDml
             }
             if ($token === '(' || $token === '[') {
                 $stack[] = $token === '(' ? ')' : ']';
-            } elseif (str_contains(SqlLexer::IDENTIFIER_START, $token[0]) || ord($token[0]) > 127) {
+            } elseif (str_contains(SqlLexer::IDENTIFIER_START, $token[0]) || ord($token[0]) > 127
+                || ($dialect === 'mysql' && $token[0] === '$')) {
                 $names[$i] = substr($sql, $offset, strlen($token));
             } elseif (strlen($token) > 2 && str_contains('"`[', $token[0])) {
                 $names[$i] = $token;
@@ -127,14 +160,14 @@ final readonly class SqlDml
         }
         // UPDATE IGNORE t can also update a table named ignore with alias t.
         $only = $kind !== 'INSERT' && ($outer[$i] ?? '') === 'ONLY';
-        $modifiers = $kind === 'UPDATE' ? self::MYSQL_UPDATE_MODIFIERS : [];
-        if ($dialect === 'portable' && ($only || in_array($outer[$i] ?? '', $modifiers, true))) {
+        $modifiers = $kind === 'UPDATE' ? SqlKeywords::MYSQL_UPDATE_MODIFIERS : [];
+        if ($dialect === 'portable' && ($only || isset($modifiers[$outer[$i] ?? '']))) {
             return null;
         }
         if ($dialect === 'standard' && $only) {
             ++$i;
         } elseif ($dialect === 'mysql') {
-            foreach ($modifiers as $modifier) {
+            foreach ($modifiers as $modifier => $_) {
                 if (($outer[$i] ?? '') === $modifier) {
                     ++$i;
                 }
@@ -165,7 +198,7 @@ final readonly class SqlDml
     /**
      * @param list<string> $tokens
      * @param array<int, string> $names
-     * @return array<string, false>|null
+     * @return array<string, string|false>|null
      */
     private static function insertColumns(array $tokens, array $names, int $i): ?array
     {
@@ -181,7 +214,26 @@ final readonly class SqlDml
                 return null;
             }
         }
-        return in_array($tokens[$i] ?? '', ['VALUES', 'VALUE', 'DEFAULT', 'SELECT', 'WITH'], true) ? $columns : null;
+        if (!in_array($tokens[$i] ?? '', ['VALUES', 'VALUE', 'DEFAULT', 'SELECT', 'WITH'], true)) {
+            return null;
+        }
+        // Only one complete tuple of direct parameters can identify the inserted row.
+        if ($tokens[$i++] !== 'VALUES' || ($tokens[$i++] ?? '') !== '(') {
+            return $columns;
+        }
+        $bindings = [];
+        foreach ($columns as $column => $_) {
+            if ($bindings !== [] && ($tokens[$i++] ?? '') !== ',') {
+                return $columns;
+            }
+            $value = $tokens[$i++] ?? '';
+            if (!str_starts_with($value, ':') || $value === ':') {
+                return $columns;
+            }
+            $bindings[$column] = substr($value, 1);
+        }
+        return ($tokens[$i++] ?? '') === ')' && in_array($tokens[$i] ?? '', ['', 'ON', 'RETURNING'], true)
+            ? $bindings : $columns;
     }
 
     /**

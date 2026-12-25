@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\PrimaryKeyLookup;
-use Archetype\Codegen\Analysis\StatementAnalyzer;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\StatementIr;
@@ -16,15 +15,11 @@ use Archetype\Codegen\Linking\LinkedMapping;
  */
 final readonly class CollectionKeyResolver
 {
-    private StatementAnalyzer $analyzer;
-
     /** @param array<string, ParameterBindingPlan> $bindings */
     public function __construct(
         private LinkedMapping $linked,
         private array $bindings,
-    ) {
-        $this->analyzer = new StatementAnalyzer($linked->dialect?->lexerMode() ?? 'portable');
-    }
+    ) {}
 
     /**
      * @param array<string, string> $paramColumns
@@ -41,7 +36,7 @@ final readonly class CollectionKeyResolver
             array_push($columns, ...$this->candidates($statement, $map, $column, $properties[$name] ?? null));
         }
         // Unknown assignments cannot justify skipping an old-key check.
-        return $this->analyzer->analyze($statement)->writesAny($columns) !== false;
+        return $this->linked->analyzer->analyze($statement)->writesAny($columns) !== false;
     }
 
     /**
@@ -66,9 +61,9 @@ final readonly class CollectionKeyResolver
             if ($statement->kind !== StatementIr::KIND_UPDATE) {
                 continue;
             }
-            $facts = $this->analyzer->analyze($statement);
+            $facts = $this->linked->analyzer->analyze($statement);
             $write = $this->linked->writeFor($statement->id, $map)->properties ?? [];
-            $masked = in_array('fields', $statement->getParamOrder(), true);
+            $masked = $statement->hasFieldMask();
             foreach ($order as $name) {
                 $column = $columns[$name];
                 $property = $properties[$name] ?? $write[$column] ?? null;
@@ -111,33 +106,50 @@ final readonly class CollectionKeyResolver
      */
     public function verifyWrite(
         StatementIr $statement,
-        CrudEvictionPlan $plan,
+        CrudEvictionPlan|BatchEvictionPlan $plan,
         array $columns,
         array $properties,
     ): void {
-        if ($statement->kind === StatementIr::KIND_INSERT) {
-            return;
+        $insert = $statement->kind === StatementIr::KIND_INSERT;
+        if ($plan instanceof BatchEvictionPlan) {
+            $identity = StatementKeyPlan::forEntity(
+                array_combine($plan->map->getIdColumns(), $plan->map->getIdProperties()), parameter: $plan->batchParam,
+            );
+            $current = $plan->current !== null && ($insert || $plan->mutationType === 'update_batch')
+                ? StatementKeyPlan::forEntity($plan->current->paramProperties, parameter: $plan->batchParam) : null;
+        } else {
+            if ($insert) {
+                return;
+            }
+            $identity = $plan->snapshotFields !== null ? $plan->identity : null;
+            $identity ??= $plan->lookup !== null ? $plan->recovery : null;
+            $current = $plan->current;
         }
-        $identity = $plan->snapshotFields !== null ? $plan->identity : null;
-        if ($identity !== null || $plan->lookup !== null) {
-            $this->verifyIdentity($statement, $plan->map, $plan->relationId, $identity ?? $plan->recovery);
+        if ($identity !== null) {
+            $this->verifyIdentity($statement, $plan->map, $plan->relationId, $identity);
         }
-        if ($statement->kind !== StatementIr::KIND_UPDATE || $plan->current === null) {
+        if ($current === null || $statement->kind === StatementIr::KIND_DELETE) {
             return;
         }
 
-        $assignments = $this->analyzer->analyze($statement)->assignments;
-        foreach ($plan->current->paramSources as $source) {
+        $assignments = $this->linked->analyzer->analyze($statement)->assignments;
+        foreach ($current->paramSources as $source) {
             $name = $source['paramName'];
             $property = $properties[$name] ?? null;
+            $found = false;
             foreach ($this->candidates($statement, $plan->map, $columns[$name], $property) as $column) {
                 $target = strtoupper($column);
+                $found = $found || isset($assignments[$target]);
                 if ($assignments === null || (isset($assignments[$target])
                     && !$this->matchesInput($statement, $source, $assignments[$target]))) {
+                    $clause = $insert ? 'INSERT' : 'SET';
                     throw StatementPlanException::collectionMutation(
-                        $statement, $plan->relationId, "SET column '{$column}' bound directly to the current key '{$name}'",
+                        $statement, $plan->relationId, "{$clause} column '{$column}' bound directly to the current key '{$name}'",
                     );
                 }
+            }
+            if ($insert && !$found) {
+                throw StatementPlanException::collectionMutation($statement, $plan->relationId, "INSERT missing key '{$name}'");
             }
         }
     }
@@ -148,7 +160,7 @@ final readonly class CollectionKeyResolver
         string $relationId,
         StatementKeyPlan $identity,
     ): void {
-        $facts = $this->analyzer->analyze($statement);
+        $facts = $this->linked->analyzer->analyze($statement);
         $write = $this->linked->writeFor($statement->id, $map);
         $lookup = $this->linked->lookups[$map->getId()] ?? null;
         $ids = $map->getIdProperties();
@@ -157,6 +169,19 @@ final readonly class CollectionKeyResolver
             $alias = $argument['column'] ?? $source['paramName'];
             $property = $argument['property'] ?? $ids[$index];
             $column = $write->byPath[$property] ?? $lookup->columns[$alias] ?? $alias;
+            $assignment = $facts->assignments[strtoupper($column)] ?? null;
+            $insert = $statement->kind === StatementIr::KIND_INSERT;
+            if ($insert || ($statement->write?->bulkParam !== null && $assignment !== null)) {
+                if (!$this->matchesInput($statement, $source, $assignment ?? false)) {
+                    $clause = $insert ? 'INSERT' : 'SET';
+                    throw StatementPlanException::collectionMutation(
+                        $statement, $relationId, "{$clause} column '{$column}' bound directly to the ID '{$property}'",
+                    );
+                }
+            }
+            if ($insert) {
+                continue;
+            }
             $tokens = $facts->predicates[strtoupper($column)] ?? [];
             if ($tokens === [] && $write === null && $lookup === null && $property !== $alias) {
                 $tokens = $facts->predicates[strtoupper($property)] ?? [];
@@ -173,7 +198,8 @@ final readonly class CollectionKeyResolver
     private function matchesInput(StatementIr $statement, array $source, string|false $path): bool
     {
         $input = $path === false ? null : ($this->bindings[$statement->id]->inputs[$path] ?? null);
-        return $input?->source === InputSource::Argument
+        $kind = $source['sourceParam'] === $statement->write?->bulkParam ? InputSource::BulkItem : InputSource::Argument;
+        return $input?->source === $kind
             && $input->root === $source['sourceParam'] && $input->property() === $source['property'];
     }
 
@@ -189,7 +215,7 @@ final readonly class CollectionKeyResolver
             if ($statement->client !== $lookup->client || $statement->tenantColumn !== null) {
                 return false;
             }
-            $matched = $matched || $this->analyzer->analyze($statement)->table === $lookup->table;
+            $matched = $matched || $this->linked->analyzer->analyze($statement)->table === $lookup->table;
         }
         return $matched;
     }
@@ -215,7 +241,7 @@ final readonly class CollectionKeyResolver
             if ($field !== null) {
                 $physical[$field] = true;
             }
-            $analysis = $this->analyzer->analyze($statement);
+            $analysis = $this->linked->analyzer->analyze($statement);
             foreach ($this->candidates($statement, $map, $column, $property) as $candidate) {
                 if (isset($analysis->assignments[strtoupper($candidate)])) {
                     if ($analysis->table !== $lookup->table) {
@@ -246,7 +272,7 @@ final readonly class CollectionKeyResolver
         ?string $property,
         bool $composite,
     ): ?ParameterBinding {
-        $analysis = $this->analyzer->analyze($statement);
+        $analysis = $this->linked->analyzer->analyze($statement);
         if ($analysis->predicates === []) {
             return null;
         }

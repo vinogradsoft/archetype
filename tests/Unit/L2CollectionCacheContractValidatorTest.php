@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Planning\L2CollectionCachePlanner;
 use Archetype\Sql\SqlDialect;
@@ -13,6 +14,76 @@ use PHPUnit\Framework\TestCase;
 
 final class L2CollectionCacheContractValidatorTest extends TestCase
 {
+    public static function ownedUpserts(): iterable
+    {
+        yield 'with collection cache' => ['codegen/codegen-relation-insert-batch-collection-cache.xml'];
+        yield 'owned graph without collection cache' => ['write-graph/write-graph-insert-batch.xml'];
+    }
+
+    private static function batchUpsert(string $fixture): string
+    {
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/' . $fixture);
+        return substr($xml, 0, strpos($xml, '<insert id="insertProjectsBatch"')) . <<<'XML'
+          <insert id="insertProjectsBatch" bulkParam="items" upsert="pg" upsertConflict="id">
+            INSERT INTO projects (id, user_id, name) VALUES (#{items.id}, #{items.userId}, #{items.name})
+          </insert>
+        </mapper>
+        XML;
+    }
+
+    /** @dataProvider ownedUpserts */
+    public function testOwnedBatchCannotConfirmEachProposedChildAfterConflict(string $fixture): void
+    {
+        try {
+            (new MappingCompiler())->compileXml(self::batchUpsert($fixture));
+            self::fail('The aggregate result cannot confirm each child snapshot');
+        } catch (MappingException $error) {
+            self::assertSame('insertProjectsBatch', $error->statementId);
+            self::assertStringContainsString('insertBatch', $error->description);
+            self::assertStringContainsString('UPSERT', $error->description);
+        }
+    }
+
+    public function testMappedUpsertCannotDeferAllBulkEffectsUntilTheLastItemSucceeds(): void
+    {
+        $xml = str_replace(
+            ['insertBatch="insertProjectsBatch"', 'insertBatchParam="items"', 'id="ProjectMap"'],
+            ['', '', 'id="ProjectMap" insert="insertProjectsBatch"'],
+            self::batchUpsert('codegen/codegen-relation-insert-batch-collection-cache.xml'),
+        );
+        try {
+            (new MappingCompiler())->compileXml($xml);
+            self::fail('A failure after a committed first item could leave a stale cached collection');
+        } catch (MappingException $error) {
+            self::assertSame('insertProjectsBatch', $error->statementId);
+            self::assertStringContainsString('bulkParam', $error->description);
+            self::assertStringContainsString('cached collections', $error->description);
+        }
+    }
+
+    public static function shiftedBulkKeys(): iterable
+    {
+        yield 'different row' => ['#{items.id}', '#{items.id} + 1', 'WHERE column'];
+        yield 'different item property' => ['#{items.id}', '#{items.userId}', 'WHERE column'];
+        yield 'replacement identity' => ['SET user_id = #{items.userId}', 'SET id = #{items.id} + 1, user_id = #{items.userId}', 'SET column'];
+        yield 'different owner' => ['#{items.userId}', '#{items.userId} + 1', 'SET column'];
+        yield 'owner from the row id' => ['#{items.userId}', '#{items.id}', 'SET column'];
+    }
+
+    /** @dataProvider shiftedBulkKeys */
+    public function testCachedBulkMoveRequiresThePreparedKeysInTheActualSql(string $path, string $expression, string $reason): void
+    {
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/examples/cache-writes.xml');
+        try {
+            (new MappingCompiler())->compileXml(str_replace($path, $expression, $xml));
+            self::fail('The written row or its new list can differ from the prepared eviction keys');
+        } catch (MappingException $error) {
+            self::assertSame('moveProjects', $error->statementId);
+            self::assertStringContainsString('projects', $error->description);
+            self::assertStringContainsString($reason, $error->description);
+        }
+    }
+
     public static function sharedColumns(): iterable
     {
         yield 'ambiguous A B A stays ambiguous' => ['first,other,again', '', null];

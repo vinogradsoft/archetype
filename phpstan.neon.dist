@@ -1,5 +1,4 @@
 includes:
-    - tests/Support/phpstan-memcached.php
     - vendor/phpstan/phpstan-strict-rules/rules.neon
     - vendor/spaze/phpstan-disallowed-calls/extension.neon
     - vendor/spaze/phpstan-disallowed-calls/disallowed-execution-calls.neon
@@ -26,7 +25,7 @@ parameters:
         closureUsesThis: true
 
     disallowedFunctionCalls:
-        # Existing cache keys, statement identifiers and the plan v1 format.
+        # Existing cache keys, statement identifiers, migration history keys and plan checksums.
         -
             function: 'sha1()'
             message: 'Use SHA-256 for new digests.'
@@ -36,7 +35,7 @@ parameters:
                 - 'Archetype\Cache\RegionKeySpace::lockKey()'
                 - 'Archetype\Codegen\Generator\PhpLiteral::renderSqlNowdoc()'
                 - 'Archetype\Diagnostics\QueryNPlusOneDetector::bindKey()'
-                - 'Archetype\Tool\SchemaMigration::__construct()'
+                - 'Archetype\Tool\SchemaMigration::historyId()'
                 - 'Archetype\Tool\SchemaPlan::checksum()'
         -
             function: 'realpath()'
@@ -58,8 +57,9 @@ parameters:
                 - 'Archetype\Tool\SchemaFiles::write()'
         -
             function: 'fopen()'
-            message: 'Open only validated hook files, exclusive staging files or private query revision files.'
+            message: 'Open only validated mapper XML, hook files, exclusive staging files or private query revision files.'
             allowInMethods:
+                - 'Archetype\Codegen\Parser\MapperXmlFile::consume()'
                 - 'Archetype\Tool\HookSecurityPolicy::assertHookShebangAllowedForStrictPolicy()'
                 - 'Archetype\Codegen\Output\FilePublication::stage()'
                 - 'Archetype\Cache\FileQueryRevisions::open()'

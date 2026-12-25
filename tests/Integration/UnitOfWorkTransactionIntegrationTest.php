@@ -200,6 +200,49 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
         $work->persist(new \ArrayObject());
     }
 
+    public function testMissingWriterCannotLeaveAPartiallyExecutedBatch(): void
+    {
+        $context = $this->mapper->sessionContext();
+        $other = (object) ['name' => 'before'];
+        $context->identityMap->put(\stdClass::class, '9', $other);
+        $context->snapshotMap->put(\stdClass::class, '9', ['name' => 'before']);
+        $this->work->add($this->newUser(2));
+        $other->name = 'after';
+        try {
+            $this->work->flush(FlushOptions::withoutTransaction());
+            self::fail('An insert ran before the missing writer was detected.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('stdClass', $error->getMessage());
+            self::assertStringContainsString('not registered', $error->getMessage());
+        }
+        self::assertSame(['old'], $this->storedNames());
+        self::assertSame(1, $this->work->pendingCount());
+        $other->name = 'before';
+        $this->work->flush();
+        self::assertSame(['old', 'user2'], $this->storedNames());
+    }
+
+    public function testDisabledAutomaticTrackingChecksOnlyRequestedOperations(): void
+    {
+        $user = $this->mapper->getUser(1);
+        $work = new UnitOfWork(new MapperRegistry([], $this->mapper->sessionContext()), $this->db->getTransactionManager());
+        $work->setAutoDetectChanges(false);
+        $user->name = 'edited';
+        $work->flush();
+        self::assertSame(['old'], $this->storedNames());
+        foreach (['add', 'persist', 'markDirty', 'remove', 'persistAll', 'removeAll'] as $operation) {
+            try {
+                $work->{$operation}(str_ends_with($operation, 'All') ? [$user] : $user);
+                self::fail("Accepted {$operation} without a mapper.");
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString(User::class, $error->getMessage());
+                self::assertStringContainsString('not registered', $error->getMessage());
+            }
+        }
+        self::assertSame(0, $work->pendingCount());
+        self::assertSame(['old'], $this->storedNames());
+    }
+
     public function testAutomaticChangeTrackingCannotRedirectAnUpdateToAnotherRow(): void
     {
         $user = $this->mapper->getUser(1);

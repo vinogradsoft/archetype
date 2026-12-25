@@ -24,14 +24,6 @@ final readonly class PropertyAccessPlanner
         $this->plain = $this->class !== null && !$this->class->hasMethod('__isset') && !$this->class->hasMethod('__get');
     }
 
-    public static function readAccess(
-        MapperIr $mapper,
-        ResultMapIr|EmbeddableMapIr|null $map,
-        ?FieldMapIr $field = null,
-    ): ?string {
-        return $field?->getReadAccess() ?? $map?->getReadAccess() ?? $mapper->getReadAccess();
-    }
-
     public static function field(
         MapperIr $mapper,
         ResultMapIr|EmbeddableMapIr $map,
@@ -82,7 +74,7 @@ final readonly class PropertyAccessPlanner
         ?FieldMapIr $field = null,
         bool $alsoBound = false,
     ): MappedPath {
-        $mode = self::readAccess($mapper, $this->map, $field);
+        $mode = $mapper->getReadAccess($this->map, $field);
         $getter = $mode === 'getter' ? GeneratedNames::getter($property, $field?->getGetter()) : null;
         $this->checkRead($property, $getter, $slot);
         if ($alsoBound && $getter !== null) {
@@ -128,12 +120,12 @@ final readonly class PropertyAccessPlanner
         bool $bound = false,
         bool $mutable = false,
         ?\ReflectionProperty $slot = null,
-    ): void {
+    ): ?\ReflectionType {
         $property = $assignment->property;
         $setter = $assignment->setter;
         $class = $this->class;
         if ($class === null) {
-            return;
+            return null;
         }
         $type = $class->getName();
         if ($setter !== null) {
@@ -141,12 +133,13 @@ final readonly class PropertyAccessPlanner
             if ($error !== null) {
                 throw new PropertyPlanException($this->map, $property, "Setter {$type}::{$setter}() {$error}");
             }
-            return;
+            $method = $class->hasMethod($setter) ? $class->getMethod($setter) : null;
+            return ($method?->getParameters()[0] ?? null)?->getType();
         }
         $slot ??= MappedProperty::find($class, $property);
         if ($slot === null) {
             if ($class->isInterface() || $class->hasMethod('__set') || MappedProperty::allowsDynamicProperties($class)) {
-                return;
+                return null;
             }
             throw new PropertyPlanException($this->map, $property, "Unknown property {$type}::\${$property}");
         }
@@ -156,5 +149,6 @@ final readonly class PropertyAccessPlanner
             || ($mutable && $slot->isReadOnly())) {
             throw new PropertyPlanException($this->map, $property, "Cannot write instance property {$type}::\${$property}");
         }
+        return $slot->getType();
     }
 }

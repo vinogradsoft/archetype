@@ -51,6 +51,7 @@ final readonly class BatchSelectRenderer
             $keys = $this->scope->local('__relKeys' . $path->id);
             $objects = $this->scope->local('__relObjects' . $path->id);
             $lines[] = "{$pad}if ({$keys} !== []) {";
+            $depth = RelationSelectRenderer::depthArguments($this->scope, $parentPlan, $plan, $relation, $pad . '    ', $lines);
             $lines[] = "{$pad}    {$groups} = [];";
             $row = null;
             if ($plan !== null) {
@@ -84,7 +85,7 @@ final readonly class BatchSelectRenderer
                 $lines[] = "{$pad}        }";
                 $lines[] = "{$pad}    }";
                 $entityKey = $this->context->renderInlineKeyExpr($batchRow, $plan->root->idColumns, '');
-                $lines[] = "{$pad}    {$items} = \$this->{$hydrate}({$batchRows});";
+                $lines[] = "{$pad}    {$items} = \$this->{$hydrate}({$batchRows}{$depth});";
                 $lines[] = "{$pad}    foreach ({$batchRows} as {$batchRow}) {";
                 $lines[] = "{$pad}        {$batchKey} = {$entityKey};";
                 $lines[] = "{$pad}        if ({$batchKey} === null) {";

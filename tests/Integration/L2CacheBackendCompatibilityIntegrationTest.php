@@ -8,19 +8,24 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\ConcurrentRegion;
 use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\Lock;
-use Archetype\Cache\MemcachedConcurrentRegion;
 use Archetype\Cache\MemcachedL2CacheFactory;
+use Archetype\Cache\MemcachedMetaClient;
 use Archetype\Cache\RedisL2CacheFactory;
+use Archetype\Cache\RedisRegion;
 use Archetype\Cache\RegionKeySpace;
 use Archetype\Cache\RegionPersister;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Support\CachePublication;
+use Test\Support\CollectionUpsert;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
@@ -100,28 +105,31 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         $this->assertCanonicalBackendSemantics($factory);
     }
 
-    public static function casTokens(): iterable
+    /**
+     * @group security
+     * @requires extension redis
+     */
+    public function testRedisFactoryRefusesAutomaticDeserialization(): void
     {
-        yield 'unsigned' => ['18446744073709551615'];
-        yield 'integer' => [PHP_INT_MAX];
-        yield 'float' => [42.0];
+        $redis = new \Redis();
+        $redis->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('SERIALIZER_NONE');
+        new RedisL2CacheFactory($redis, new RegionsConfiguration(), 'users');
     }
 
     /**
-     * @requires extension memcached
-     * @dataProvider casTokens
+     * @group security
+     * @requires extension redis
      */
-    public function testUnlockPassesTheOriginalTokenAndKeepsTheLockOnCasFailure(string|int|float $token): void
+    public function testRedisRegionChecksTheSharedClientAgainBeforeReading(): void
     {
-        $client = $this->createMock(\Memcached::class);
-        $client->expects(self::once())->method('get')->with(self::anything(), null, \Memcached::GET_EXTENDED)
-            ->willReturn(['value' => '1:owner', 'cas' => $token]);
-        $client->method('getResultCode')->willReturn(\Memcached::RES_SUCCESS);
-        $client->expects(self::once())->method('cas')->with(self::identicalTo($token), self::anything(), '__released__', 1)
-            ->willReturn(false);
-        $client->expects(self::never())->method('delete');
-        $region = new MemcachedConcurrentRegion($client, 'users', 'entity');
-        $region->unlock('item', new Lock('1:owner'));
+        $redis = new \Redis();
+        $region = new RedisRegion($redis, 'users', 'entity', 'users');
+        $redis->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('SERIALIZER_NONE');
+        $region->get('item');
     }
 
     public function testMemcachedBackendImplementsCanonicalRegionSemantics(): void
@@ -142,7 +150,185 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
     public static function sharedBackends(): iterable
     {
         yield 'Redis' => [\Redis::class, RedisL2CacheFactory::class];
-        yield 'Memcached' => [\Memcached::class, MemcachedL2CacheFactory::class];
+        yield 'Memcached' => [MemcachedMetaClient::class, MemcachedL2CacheFactory::class];
+    }
+
+    public static function allStores(): iterable
+    {
+        yield 'array' => [ArrayCacheStore::class, ArrayL2CacheFactory::class];
+        yield from self::sharedBackends();
+    }
+
+    public static function queryStores(): iterable
+    {
+        yield 'local' => [null, null];
+        yield from self::allStores();
+    }
+
+    /** @dataProvider queryStores */
+    public function testStaticAndRawQueriesShareOnlyIdenticalInputs(?string $backend, ?string $factory): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Integration\BinaryQueries">
+              <select id="fixed" resultType="array" cacheTtl="60">SELECT #{v} AS sample</select>
+              <select id="fragment" resultType="array" cacheTtl="60" textSubstitution="raw">SELECT #{v} AS ${column}</select>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $calls = [];
+        $client = $this->createStub(Client::class);
+        $client->method('getTransactionManager')->willReturn(new NoopTransactionExecutor('default'));
+        $client->method('select')->willReturnCallback(
+            static function (string $sql, array $bind) use (&$calls): array {
+                $calls[] = [$sql, $bind];
+                return [['sample' => $bind['v'], 'call' => count($calls)]];
+            },
+        );
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        $log = new StatisticsCacheLogger();
+        $store = new ArrayCacheStore();
+        $namespace = $this->namespace('binary');
+        $open = fn() => match ($backend) {
+            null => null,
+            ArrayCacheStore::class => new ArrayL2CacheFactory(new RegionsConfiguration(), $namespace, $store),
+            default => $this->connectedFactory($backend, $factory, $namespace),
+        };
+        $cache = $open();
+        $value = "A\0\xff";
+        $column = "sample /* a\0b */";
+        if ($cache !== null) {
+            $region = 'Test\Integration\BinaryQueries';
+            $oldKey = hash('xxh128', "default\0{$region}\0SELECT :v AS sample\0" . serialize(['v' => $value]));
+            $cache->getQueryRegion($region)->put($oldKey, [
+                'stamp' => $cache->getQueryRevisions()->current($region),
+                'rows' => [['sample' => 'legacy']],
+            ], 60);
+        }
+        $first = BinaryQueries\BinaryQueriesRegistry::create($clients, new SessionContext(), $cache, $log);
+        $peer = $cache === null ? $first
+            : BinaryQueries\BinaryQueriesRegistry::create($clients, new SessionContext(), $open(), $log);
+        $a = [['sample' => $value, 'call' => 1]];
+        $b = [['sample' => $value, 'call' => 2]];
+        self::assertSame($a, $first->fixed($value));
+        self::assertSame($b, $peer->fragment(v: $value, column: $column));
+        self::assertSame($a, $peer->fragment(v: $value, column: 'sample'));
+        self::assertSame($b, $first->fragment(v: $value, column: $column));
+        self::assertSame([
+            ['SELECT :v AS sample', ['v' => $value]],
+            ['SELECT :v AS ' . $column, ['v' => $value]],
+        ], $calls);
+        self::assertSame(2, $log->summary()['misses']);
+        self::assertSame(2, $log->summary()['puts']);
+        self::assertSame(2, $log->summary()['hits']);
+    }
+
+    /** @dataProvider allStores */
+    public function testIndependentDatabasesAndReconnectedReaders(string $backend, string $factory): void
+    {
+        $store = new ArrayCacheStore();
+        $open = fn(string $namespace) => $backend === ArrayCacheStore::class
+            ? new ArrayL2CacheFactory(new RegionsConfiguration(), $namespace, $store)
+            : $this->connectedFactory($backend, $factory, $namespace);
+        $scope = $this->namespace('source');
+        $first = $open($scope);
+        $peer = $open(" $scope ");
+        $other = $open($this->namespace('other'));
+        $this->assertIndependentRegions($first, $peer, $other);
+
+        $writes = $reads = $elsewhere = [];
+        $dsn = 'sqlite:' . $this->revisions . '/people.db';
+        [$clients, $db] = $this->queryClients($writes, $dsn);
+        [$reconnected] = $this->queryClients($reads, $dsn, seed: false);
+        [$different, $second] = $this->queryClients($elsewhere);
+        $second->update("UPDATE people SET name = 'unrelated' WHERE id = 1");
+        self::assertSame([['name' => 'first']], $db->select('SELECT name FROM people WHERE id = 1'));
+        self::assertSame([['name' => 'unrelated']], $second->select('SELECT name FROM people WHERE id = 1'));
+        $writes = $elsewhere = [];
+
+        $writer = BackendLifecycle\BackendLifecycleRegistry::create($clients, new SessionContext(), $first);
+        $reader = BackendLifecycle\BackendLifecycleRegistry::create($reconnected, new SessionContext(), $peer);
+        $isolated = BackendLifecycle\BackendLifecycleRegistry::create($different, new SessionContext(), $other);
+        self::assertSame('first', $writer->currentName());
+        self::assertSame('unrelated', $isolated->currentName());
+        self::assertSame('first', $reader->currentName());
+        self::assertSame(['select'], $writes);
+        self::assertSame([], $reads);
+
+        $untouched = $other->getQueryRevisions()->current('0');
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        $writer->rename();
+        self::assertSame('second', $writer->currentName());
+        self::assertSame('unrelated', $isolated->currentName());
+        $tx->rollBack();
+        self::assertSame('first', $reader->currentName());
+        self::assertSame([], $reads);
+
+        $tx->beginTransaction();
+        $writer->rename();
+        $tx->commit();
+        self::assertSame('second', $reader->currentName());
+        self::assertSame('second', $writer->currentName());
+        self::assertSame(['select'], $reads);
+        $writer->evictQueryRegions(['0']);
+        self::assertSame('second', $reader->currentName());
+        self::assertSame(['select', 'select'], $reads);
+        self::assertSame(['select', 'update', 'select', 'update'], $writes);
+        self::assertSame('unrelated', $isolated->currentName());
+        self::assertSame($untouched, $other->getQueryRevisions()->current('0'));
+        self::assertSame(['select'], $elsewhere);
+    }
+
+    private function assertIndependentRegions(L2CacheFactory $first, L2CacheFactory $peer, L2CacheFactory $other): void
+    {
+        foreach (['getEntityRegion', 'getCollectionRegion'] as $get) {
+            $a = $first->$get('items');
+            $b = $other->$get('items');
+            $a->put('1', 'first', 60);
+            $b->put('1', 'other', 60);
+            self::assertSame('first', $peer->$get('items')->get('1'));
+            $lockA = $a->lock('1');
+            $lockB = $b->lock('1');
+            $b->unlock('1', $lockB);
+            $a->unlock('1', $lockA);
+            $peer->$get('items')->evictAll();
+            self::assertNull($a->get('1'));
+            self::assertSame('other', $b->get('1'));
+        }
+    }
+
+    /** @dataProvider sharedBackends */
+    public function testCollectionUpsertAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        CollectionUpsert::seed($clients);
+        $namespace = $this->namespace('upsert');
+        CollectionUpsert::checkAlternateKey(
+            $clients,
+            $this->connectedFactory($backend, $factory, $namespace),
+            $this->connectedFactory($backend, $factory, $namespace),
+        );
+    }
+
+    /** @dataProvider sharedBackends */
+    public function testPublicationAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        $registry = CachePublication::registry();
+        foreach (CachePublication::scenarios() as $index => [$operation, $finish]) {
+            $access = new SqliteAccess([], 'sqlite:' . $this->revisions . "/test-{$index}.db");
+            $db = new PdoClient($access);
+            CachePublication::seed($db);
+            $namespace = $this->namespace("publication-{$index}");
+            $case = new CachePublication(
+                $db, new PdoClient($access),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $registry,
+            );
+            $case->check($operation, $finish);
+        }
     }
 
     /** @dataProvider sharedBackends */
@@ -238,6 +424,89 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         }
         self::assertSame('first', $mapper->currentName());
         self::assertSame(['select'], $operations);
+    }
+
+    /**
+     * @group security
+     * @dataProvider sharedBackends
+     */
+    public function testUnsafeRevisionBypassesBothCacheLookupAndPublication(string $backend, string $factory): void
+    {
+        [$cache] = $this->queryFactories($backend, $factory);
+        $operations = [];
+        [$clients, $db] = $this->queryClients($operations);
+        $log = new StatisticsCacheLogger();
+        $mapper = BackendLifecycle\BackendLifecycleRegistry::create($clients, new SessionContext(), $cache, $log);
+        self::assertSame('first', $mapper->currentName());
+        $db->update("UPDATE people SET name = 'outside'");
+        self::assertSame('first', $mapper->currentName());
+        self::assertSame(['select', 'update'], $operations);
+        $stats = $log->summary();
+        self::assertSame(1, $stats['hits']);
+        $files = glob($this->revisions . '/*.revision');
+        self::assertCount(1, $files);
+        self::assertTrue(chmod($files[0], 0664));
+        $operations = [];
+        self::assertSame('outside', $mapper->currentName());
+        self::assertSame('outside', $mapper->currentName());
+        self::assertSame(['select', 'select'], $operations);
+        self::assertSame($stats, $log->summary());
+
+        // Start with a fresh revision before serving the externally changed data.
+        self::assertTrue(unlink($files[0]));
+        self::assertSame('outside', $mapper->currentName());
+        self::assertSame('outside', $mapper->currentName());
+        self::assertSame(['select', 'select', 'select'], $operations);
+        self::assertSame(2, $log->summary()['hits']);
+    }
+
+    /**
+     * @group security
+     * @dataProvider sharedBackends
+     */
+    public function testUnsafeRevisionPreventsDmlAndManualEviction(string $backend, string $factory): void
+    {
+        [$cache] = $this->queryFactories($backend, $factory);
+        $operations = [];
+        [$clients, $db] = $this->queryClients($operations);
+        $log = new StatisticsCacheLogger();
+        $mapper = BackendLifecycle\BackendLifecycleRegistry::create($clients, new SessionContext(), $cache, $log);
+        self::assertSame('first', $mapper->currentName());
+        $files = glob($this->revisions . '/*.revision');
+        self::assertCount(1, $files);
+        self::assertTrue(chmod($files[0], 0602));
+        $operations = [];
+        $tx = $db->getTransactionManager();
+        $refused = [];
+        foreach (['autocommit', 'transaction', 'manual'] as $kind) {
+            if ($kind === 'transaction') {
+                $tx->beginTransaction();
+            }
+            try {
+                if ($kind === 'manual') {
+                    $mapper->evictQueryRegions(['0']);
+                } else {
+                    $mapper->rename();
+                }
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('revision file', $error->getMessage());
+                $refused[] = $kind;
+            } finally {
+                if ($kind === 'transaction') {
+                    $tx->rollBack();
+                }
+            }
+        }
+        self::assertSame([], $operations);
+        self::assertSame(['autocommit', 'transaction', 'manual'], $refused);
+        self::assertSame(0, $log->summary()['regionEvictions']);
+        self::assertSame([['name' => 'first']], $db->select('SELECT name FROM people'));
+        self::assertTrue(chmod($files[0], 0600));
+        $mapper->evictQueryRegions(['0']);
+        self::assertSame(['rowCount' => 1], $mapper->rename());
+        self::assertSame('second', $mapper->currentName());
+        self::assertSame(['select', 'update', 'select'], $operations);
+        self::assertSame(2, $log->summary()['regionEvictions']);
     }
 
     /** @dataProvider sharedBackends */
@@ -403,7 +672,7 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         $this->assertEntryFormat($factory, $backend, $namespace);
     }
 
-    private function assertEntryFormat(L2CacheFactory $factory, \Redis|\Memcached $backend, string $namespace): void
+    private function assertEntryFormat(L2CacheFactory $factory, \Redis|MemcachedMetaClient $backend, string $namespace): void
     {
         $space = new RegionKeySpace('query', 'entries', $namespace);
         $region = $factory->getQueryRegion('entries');
@@ -415,7 +684,7 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
                 $backend->set($key, $bytes);
                 self::assertSame($value, $region->get('item'));
                 $region->evict('item');
-                self::assertFalse($backend->get($key));
+                self::assertSame($backend instanceof \Redis ? false : null, $backend->get($key));
                 $region->put('item', $value, 30);
                 self::assertSame($bytes, $backend->get($key));
             }
@@ -716,36 +985,23 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         return $redis;
     }
 
-    private function connectMemcached(?\Memcached $memcached = null): \Memcached
+    private function connectMemcached(?MemcachedMetaClient $memcached = null): MemcachedMetaClient
     {
-        if (!class_exists(\Memcached::class)) {
-            $this->markTestSkipped('ext-memcached is not available.');
-        }
-
-        $memcached ??= new \Memcached();
+        $memcached ??= new MemcachedMetaClient();
         $host = (string)(getenv('ARCHETYPE_TEST_MEMCACHED_HOST') ?: 'memcached');
         $port = (int)(getenv('ARCHETYPE_TEST_MEMCACHED_PORT') ?: 11211);
-
+        $memcached->addServer($host, $port);
+        $key = $this->namespace('memcached-probe');
         try {
-            if ($memcached->addServer($host, $port) !== true) {
-                $this->markTestSkipped("Memcached backend is not reachable at {$host}:{$port}.");
+            $memcached->set($key, 'ok', 5);
+        } catch (\RuntimeException $e) {
+            if (getenv('ARCHETYPE_TEST_MEMCACHED_HOST') !== false) {
+                throw $e;
             }
-
-            $probeKey = $this->namespace('memcached-probe');
-            if ($memcached->set($probeKey, 'ok', 5) !== true) {
-                $this->markTestSkipped('Memcached backend is not available: set() probe failed.');
-            }
-
-            $value = $memcached->get($probeKey);
-            if ($memcached->getResultCode() !== \Memcached::RES_SUCCESS || $value !== 'ok') {
-                $this->markTestSkipped('Memcached backend is not available: get() probe failed.');
-            }
-
-            $memcached->delete($probeKey);
-        } catch (\Throwable $e) {
             $this->markTestSkipped('Memcached backend is not available: ' . $e->getMessage());
         }
-
+        self::assertSame('ok', $memcached->get($key));
+        $memcached->delete($key);
         return $memcached;
     }
 

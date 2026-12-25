@@ -32,7 +32,7 @@ class CollectionCacheRenderer
     {
         return <<<PHP
     /** @var array<string, array{
-     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, required?:array<string,true>
+     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, targetSource?:string
      * }>
      */
     private const L2_COLLECTION_CACHE_CONFIG = {$configLiteral};
@@ -64,7 +64,7 @@ PHP;
                 return null;
             }
             foreach ($idColumns as $column) {
-                if (!is_int($id[$column] ?? null) && !is_string($id[$column] ?? null)) {
+                if (\Archetype\Mapper\IdentityKey::column($id[$column] ?? null, strict: false) === null) {
                     return null;
                 }
             }
@@ -135,18 +135,18 @@ PHP;
             }
 PHP);
         if ($plan->hasCachedTargets) {
-            $load = '$this->l2EntityCacheLoadRow($config[\'targetType\'], $targetKey)';
+            $load = '$this->l2EntityCacheLoadRow($config[\'targetType\'], $targetKey, $config[\'targetSource\'])';
             $code->line($plan->allTargetsCached
                 ? '$row = ' . $load . ';'
                 : '$row = isset($config[\'targetType\']) ? ' . $load . ' : null;');
-            $code->line('if ($row !== null && array_diff_key($config[\'required\'], $row) !== []) {');
-            $code->line('    return null;');
-            $code->line('}');
             if ($plan->lookups === []) {
-                $code->line('if ($row === null) {');
+                $code->line('if (!is_array($row)) {');
                 $code->line('    return null;');
                 $code->line('}');
             } else {
+                $code->line('if ($row === false) {');
+                $code->line('    return null;');
+                $code->line('}');
                 $code->line('if ($row !== null) {');
                 $code->line('    $rows[] = $row;');
                 $code->line('    continue;');
@@ -177,7 +177,7 @@ PHP);
             return;
         }
 
-        $call = '$this->l2EntityCacheStoreRow($config[\'targetType\'], $targetKey, $row);';
+        $call = '$this->l2EntityCacheStoreRow($config[\'targetType\'], $targetKey, $config[\'targetSource\'], $row);';
         if ($plan->allTargetsCached) {
             $code->line($call);
             return;
@@ -242,6 +242,7 @@ PHP);
         $code->raw('        $ids = $this->l2CollectionCacheReadEntryIds($relationId, $key, $entry);');
         $code->raw($result);
         $code->raw(CacheRegionRenderer::discardInvalidEntry());
+        $code->line('        return null;');
         $code->line('    }');
         return $code->toString();
     }
@@ -265,7 +266,7 @@ PHP);
         foreach ($rows as $row) {
             $id = [];
             foreach ($config['idColumns'] as $column) {
-                if (!is_scalar($row[$column] ?? null)) {
+                if (\Archetype\Mapper\IdentityKey::column($row[$column] ?? null, strict: false) === null) {
                     return;
                 }
                 $id[$column] = $row[$column];

@@ -62,34 +62,14 @@ final class ExceptionMessageSanitizer
         }
 
         $parts = parse_url($uri);
-        if (is_array($parts)) {
-            $scheme = strtolower($parts['scheme'] ?? '');
-            $host = strtolower($parts['host'] ?? '');
-            $port = $parts['port'] ?? null;
-            $path = $parts['path'] ?? '';
-
-            $safe = '';
-            if ($scheme !== '') {
-                $safe .= $scheme . '://';
-            }
-            if ($host !== '') {
-                $safe .= $host;
-            }
-            if (is_int($port) && $port > 0) {
-                $safe .= ':' . $port;
-            }
-            if ($path !== '') {
-                $safe .= $path;
-            }
-            if ($safe !== '') {
-                return self::sanitizeOneLine($safe);
-            }
+        // Malformed userinfo can be parsed as a scheme or split across host and path.
+        if (!isset($parts['scheme'], $parts['host']) || $parts['host'] === ''
+            || str_contains($parts['path'] ?? '', '@')) {
+            return '<redacted>';
         }
-
-        // Fallback: strip query/fragment and redact userinfo for best-effort safety.
-        $base = preg_split('/[?#]/', $uri, 2)[0] ?? $uri;
-        $base = preg_replace('#//[^/]*@#', '//<redacted>@', $base) ?? $base;
-        return self::sanitizeOneLine($base);
+        $origin = strtolower($parts['scheme'] . '://' . $parts['host']);
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        return self::sanitizeOneLine($origin . $port . ($parts['path'] ?? ''));
     }
 
     public static function redactSecrets(string $value): string

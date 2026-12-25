@@ -32,7 +32,7 @@ SQL;
         self::assertSame(['id'], iterator_to_array(SqlLexer::scan($sql, SqlScan::Parameters, 'sqlite'), false));
     }
 
-    public function testOnlySqliteReadsAtAndDollarParameters(): void
+    public function testPortableRuntimeInputAlsoChecksForSqliteParameters(): void
     {
         $sql = <<<'SQL'
 SELECT @a, $b, @1, $имя, total$usd, сумма$руб, ${field}, "@x", 'it''s $y', `@k`,
@@ -40,10 +40,14 @@ SELECT @a, $b, @1, $имя, total$usd, сумма$руб, ${field}, "@x", 'it''s
 SQL;
         foreach ([SqlScan::MapperParameters, SqlScan::RawParameters] as $scan) {
             self::assertSame(['a', 'b', '1', 'имя'], iterator_to_array(SqlLexer::scan($sql, $scan, 'sqlite'), false));
-            foreach (['standard', 'mysql', 'portable'] as $mode) {
+            foreach (['standard', 'mysql'] as $mode) {
                 self::assertSame([], iterator_to_array(SqlLexer::scan($sql, $scan, $mode)));
             }
         }
+        self::assertSame([], iterator_to_array(SqlLexer::scan($sql, SqlScan::MapperParameters)));
+        self::assertSame(['a', 'b', '1', 'имя', 'hidden'], iterator_to_array(
+            SqlLexer::scan($sql, SqlScan::RawParameters), false,
+        ));
         self::assertSame([], iterator_to_array(SqlLexer::scan('SELECT [$p], [@k]', SqlScan::MapperParameters, 'sqlite')));
         self::assertSame(['name', '$', 'x'], iterator_to_array(SqlLexer::scan(
             'SELECT #{id}, #name, :$, :x, 5 #2', SqlScan::MapperParameters, 'sqlite',
@@ -111,6 +115,16 @@ SQL;
         $driver = SqlParameters::forPostgresPrepare($sql);
         self::assertSame($head . "/* a    b    :id\n */ :n /* x      ? */", $driver);
         self::assertSame(strpos($sql, ':n'), strpos($driver, ':n'));
+    }
+
+    public function testPostgresPrepareOnlyNormalizesBareCarriageReturnsEndingLineComments(): void
+    {
+        $head = "SELECT '--\r', \"--\r\", $$--\r$$, /* --\r */ 1 -- first\r\n";
+        $sql = $head . "-- second\r, :n -- last\n";
+        $driver = SqlParameters::forPostgresPrepare($sql);
+        self::assertSame($head . "-- second\n, :n -- last\n", $driver);
+        self::assertSame(strpos($sql, ':n'), strpos($driver, ':n'));
+        self::assertSame($driver, SqlParameters::forPostgresPrepare($driver));
     }
 
     public function testOuterTokensRetainQualificationAndOperandPositions(): void

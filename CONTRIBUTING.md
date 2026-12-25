@@ -6,7 +6,7 @@ For a bug report, include the PHP version, the database driver, a small mapper, 
 
 For an external contribution, fork `vinogradsoft/archetype` and create a branch from the latest upstream `develop`.
 
-Use PHP 8.4 or later with DOM, cURL, PDO, PDO SQLite and the extensions required by PHPUnit. Install Composer 2.2 or later. Enable `ext-memcached` in the PHP CLI for static analysis. Neither PHPStan profile needs a running cache server.
+Use PHP 8.4 or later with DOM, cURL, PDO, PDO SQLite and the extensions required by PHPUnit. Install Composer 2.2 or later. Neither PHPStan profile needs a running cache server or `ext-memcached`.
 
 ```sh
 composer install
@@ -46,11 +46,11 @@ Keep `Archetype\Sql` independent of all other project namespaces. Both `Database
 
 ## Static analysis and mutation testing
 
-`composer analyse` checks `src/` at PHPStan level 6 with selected [strict rules](https://github.com/phpstan/phpstan-strict-rules) and [disallowed calls](https://github.com/spaze/phpstan-disallowed-calls). The rules in [phpstan.neon.dist](phpstan.neon.dist) keep file access and XML parsing in reviewed methods. Read existing files through `LocalPath::read()`. Check paths collected under a root with `LocalPath::contains()` after resolving both names. Parse mapper XML through `XmlLoader`.
+`composer analyse` checks `src/` at PHPStan level 6 with selected [strict rules](https://github.com/phpstan/phpstan-strict-rules) and [disallowed calls](https://github.com/spaze/phpstan-disallowed-calls). The rules in [phpstan.neon.dist](phpstan.neon.dist) keep file access and XML parsing in reviewed methods. Check paths collected under a root with `LocalPath::contains()` after resolving both names. Use `LocalPath::read()` for ordinary local files. Read mapper XML through `MapperXmlFile` so identity checks, hashing and bounded reads use the opened file. Parse the checked bytes through `XmlLoader`.
 
 Run `composer analyse-strict` to check all of `src/` at level 7 with every strict rule enabled. CI requires both profiles to pass on PHP 8.4. For a focused check, use `composer analyse-strict -- src/Util/LocalPath.php`. Review each finding against the contract. A short ternary can discard a client named `"0"`.
 
-Both profiles [read the installed Memcached API](tests/Support/phpstan-memcached.php) through reflection and cache the generated declarations in `var/phpstan/`. PHPStan's bundled function map accepts only `float` for a CAS token. The [extension signature](https://github.com/php-memcached-dev/php-memcached/blob/v3.3.0/php_memcached.stub.php) also accepts integers and strings. Preserve the token returned by `GET_EXTENDED`. Once PHPStan models this signature, remove the configuration include and check both profiles without the extension.
+To run all cache tests, use isolated Redis and Memcached services. Enable `ext-redis` and `ext-posix` and use a Memcached server with the Meta protocol and CAS enabled. Set `ARCHETYPE_TEST_REDIS_HOST`, `ARCHETYPE_TEST_REDIS_PORT`, `ARCHETYPE_TEST_REDIS_PASS`, `ARCHETYPE_TEST_MEMCACHED_HOST` and `ARCHETYPE_TEST_MEMCACHED_PORT` for those services. The [CI workflow](.github/workflows/ci.yml) uses Memcached 1.6.
 
 Run the same [Infection](https://infection.github.io/guide/usage.html) check as CI, or select files for a separate investigation. Enable PCOV or Xdebug in the PHP CLI and its child processes. With Xdebug, export `XDEBUG_MODE=coverage` first. If neither extension is loaded, `test-mutations` also works with `phpdbg` installed next to PHP. The [phpdbg launcher](tests/Mutation/phpdbg.php) disables CLI OPcache for Infection and its PHPUnit subprocesses to avoid a shutdown failure observed on PHP 8.6.0.
 

@@ -20,5 +20,6 @@ final readonly class GraphWriteStep
         public bool $checkSnapshot,
         public bool $checkRowCount,
         public ?PropertyAssignment $version,
+        public ?GraphPolicyPlan $policy,
     ) {}
 }

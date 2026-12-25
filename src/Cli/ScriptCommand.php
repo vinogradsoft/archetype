@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Cli;
 
 use Archetype\Util\LocalPath;
-use Archetype\Util\SingleLine;
 use Composer\InstalledVersions;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -37,16 +36,16 @@ abstract class ScriptCommand extends Command
         $output->writeln(json_encode($payload, $flags | JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
     }
 
+    protected function writeLine(OutputInterface $output, string $line): void
+    {
+        $output->writeln(ConsoleText::line($line), OutputInterface::OUTPUT_RAW);
+    }
+
     protected function writeError(OutputInterface $output, string ...$messages): void
     {
         $stream = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
         foreach ($messages as $message) {
-            $stream->writeln('<error>' . OutputFormatter::escape($this->sanitizeConsoleMessage($message)) . '</error>');
+            $stream->writeln('<error>' . OutputFormatter::escape(ConsoleText::message($message)) . '</error>');
         }
-    }
-
-    protected function sanitizeConsoleMessage(string $message, int $maxLen = 4096): string
-    {
-        return SingleLine::format(trim($message), $maxLen);
     }
 }

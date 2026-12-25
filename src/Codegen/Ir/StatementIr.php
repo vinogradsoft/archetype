@@ -59,10 +59,10 @@ final class StatementIr
         if ($insert?->assignToParam !== null && ($insert->returning !== '*' || $resultMapId === null)) {
             throw new \InvalidArgumentException('assignToParam requires returning="*" and resultMap');
         }
-        if ($insert?->upsertDialect !== null && $sqlNodes !== null) {
+        if ($insert?->upsert !== null && $sqlNodes !== null) {
             throw new \InvalidArgumentException('upsert is not supported with dynamic SQL');
         }
-        if ($insert?->upsertDialect !== null && ($inputs->hasText || $inputs->textParams !== [])) {
+        if ($insert?->upsert !== null && ($inputs->hasText || $inputs->textParams !== [])) {
             throw new \InvalidArgumentException('upsert is not supported with text substitution');
         }
         if ($write?->bulkParam !== null && $insert?->returning !== null) {
@@ -83,11 +83,13 @@ final class StatementIr
         $this->signature = $signature;
     }
 
-    public function bindKeyRecipient(string $argument, string $property, string $type): void
+    public function bindSelectKey(SelectKeyIr $key): void
     {
         $this->assertMutable();
-        $key = $this->insert->selectKey ?? throw new \LogicException("Missing selectKey in '{$this->id}'");
-        $this->insert = $this->insert->withSelectKey($key->withRecipient($argument, $property, $type));
+        if ($this->insert?->selectKey === null) {
+            throw new \LogicException("Missing selectKey in '{$this->id}'");
+        }
+        $this->insert = $this->insert->withSelectKey($key);
     }
 
     public function bindWriteParam(string $argument): void
@@ -113,6 +115,17 @@ final class StatementIr
         }
         $type = $this->getReturnType();
         return $type === 'int' || $type === 'string';
+    }
+
+    public function hasWriteContext(): bool
+    {
+        return $this->write !== null && ($this->tenantParam !== null || $this->write->auditActorParam !== null);
+    }
+
+    public function hasFieldMask(): bool
+    {
+        return $this->kind === self::KIND_UPDATE && $this->tenantParam !== 'fields' && $this->write?->auditActorParam !== 'fields'
+            && in_array('fields', $this->getParamOrder(), true);
     }
 
     /** @return list<string> The declared order wins over SQL encounter order. */

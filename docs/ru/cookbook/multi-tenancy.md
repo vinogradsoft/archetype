@@ -22,6 +22,7 @@ interface Repository
 {
     public function tasks(int $tenantId): array;
     public function addTask(int $id, string $title, int $tenantId): void;
+    public function saveTask(int $id, string $title, int $tenantId): int;
     public function renameTask(int $id, string $title, int $tenantId): void;
     public function deleteTask(int $id, int $tenantId): void;
 }
@@ -36,6 +37,9 @@ interface Repository
     SELECT id, title FROM tasks ORDER BY id
   </select>
   <insert id="addTask">
+    INSERT INTO tasks (id, title) VALUES (#{id}, #{title})
+  </insert>
+  <insert id="saveTask" upsert="pg" upsertConflict="tenant_id,id" upsertUpdate="title" returning="id">
     INSERT INTO tasks (id, title) VALUES (#{id}, #{title})
   </insert>
   <update id="renameTask">
@@ -75,15 +79,15 @@ $db->update('CREATE TABLE tasks (
 )');
 $tasks = TasksRegistry::create($clients, new SessionContext());
 $tasks->addTask(7, 'Draft', 1);
-$tasks->addTask(7, 'Review', 2);
-$tasks->renameTask(7, 'Ready', 1);
+$tasks->saveTask(7, 'Review', 2);
+$tasks->saveTask(7, 'Ready', 1);
 echo $tasks->tasks(1)[0]['title'], PHP_EOL;
 echo $tasks->tasks(2)[0]['title'], PHP_EOL;
 $tasks->deleteTask(7, 1);
 echo count($tasks->tasks(1)), ' / ', count($tasks->tasks(2)), PHP_EOL;
 ```
 
-Запустите `php tasks.php`. Вторая строка показывает, что переименование не затронуло соседнюю компанию. После удаления у второй компании по-прежнему есть задача.
+Запустите `php tasks.php`. Первый вызов `saveTask()` вставляет задачу второй компании, второй обновляет заголовок в первой. Оба возвращают 7. После удаления у второй компании по-прежнему есть задача.
 
 ```text
 Ready
@@ -92,6 +96,35 @@ Review
 ```
 
 Здесь методы возвращают строки. Если возвращаете сущности, включите обе части ключа в `resultMap` либо разделяйте состояние мапперов по компаниям. Иначе объект с тем же локальным ID может уже находиться в [карте идентичности](../reference/identity-map.md). При загрузке связей учитывайте оба столбца и в условии соединения, и в [ключе пакетной загрузки](../reference/batch-select.md).
+
+## Выберите ключ для UPSERT
+
+В PostgreSQL и SQLite метод `saveTask()` выполняет одну команду. Для задачи первой компании она выглядит так.
+
+```sql
+INSERT INTO tasks (id, title, tenant_id) VALUES (:id, :title, :tenantId)
+ON CONFLICT (tenant_id, id) DO UPDATE SET title = EXCLUDED.title RETURNING id
+```
+
+Включите `tenant_id` в уникальный ключ таблицы и в `upsertConflict`. Для `DO UPDATE` компилятор проверяет наличие этой колонки в цели конфликта и запрещает её в `upsertUpdate`. Если убрать `upsertUpdate`, при конфликте БД пропустит строку. Для этого варианта объявите результат `?int`. Глобальная уникальность может раскрыть занятость значения в другой компании даже при `DO NOTHING`.
+
+В MySQL и MariaDB любой уникальный индекс может определить строку для обновления. При автоматическом ограничении компании компилятор отклоняет `upsert="mysql"`, включая самообновление с пустым списком. Используйте ограниченные компанией `UPDATE` и `INSERT` с обработкой одновременных записей в приложении. При самостоятельной реализации проверьте [все уникальные ключи и поведение при конфликте](../reference/xml-mapping-reference.md#пакетная-вставка-и-конфликты-ключей).
+
+## Как передать организацию при отложенной записи
+
+В примере выше каждый метод получает компанию явно. Для `add()`, `persist()` и других операций графа [создайте сессию с проверенными значениями](../reference/unit-of-work.md#организация-и-автор-записи) и меняйте автора через `setActor()` до постановки следующей операции. При смене компании замените сессию. `PolicyScopeProvider` добавляет условие чтения и не определяет автора.
+
+## Как проверить организацию у подтипов одной связи
+
+Допустим, папка содержит объекты `Asset`, `Photo` и `Clip`. В базовой карте колонке `org` соответствует свойство `organisation`, у фотографии — `account`, у видеозаписи — `company`. Для `Photo` маппер проверяет `account`, даже если унаследованное поле `organisation` пусто. Карту определяет точный класс объекта. Порядок `case` у `discriminator` можно менять.
+
+При действующем ограничении по организации маппер сверяет каждый дочерний объект с контекстом до первой записи и повторяет проверку перед `link`, поэлементным `unlink` или `detach`. Обычное поле может содержать `null`. Если организация входит в ID, задайте её заранее. Для `unlinkByOwner` и других операций только по владельцу дочерний объект не нужен.
+
+При переходе на новую версию проверьте карты и заново сгенерируйте мапперы.
+
+1. Для каждого класса оставьте одну карту в пределах связи. На эту карту могут ссылаться несколько `case`.
+2. Укажите один путь к организации в `resultMap` и подходящей по аргументу и типу `writeMap`. Если колонка не указана в обеих картах, компилятор ищет поле с именем из `tenantParam`.
+3. Если базовая карта требует организацию, задайте путь в каждом подтипе. У общей базовой карты ограничение может быть только у отдельного подтипа. Когда у ребёнка есть собственные операции записи с ограничением по организации, путь должен определяться и для каждой такой операции связи с его участием.
 
 ## Где нужна ручная проверка SQL
 

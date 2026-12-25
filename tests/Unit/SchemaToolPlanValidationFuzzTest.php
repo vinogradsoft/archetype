@@ -139,18 +139,29 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
         yield 'checksum format' => ['invalid_checksum', 'Invalid plan checksum'];
         yield 'id format' => ['invalid_id', 'Invalid plan id format'];
         yield 'prev format' => ['invalid_prev', 'Invalid plan prev format'];
-        yield 'up list shape' => ['up_not_list', 'migration.statements.up must be list'];
-        yield 'up scalar' => ['up_scalar', 'migration.statements.up must be list'];
-        yield 'missing down' => ['missing_down', 'migration.statements.down must be list'];
-        yield 'down scalar type' => ['down_not_string', 'migration.statements.down must contain only strings'];
-        yield 'manual shape' => ['manual_not_array', 'migration.manual must be array'];
-        yield 'rollback policy mode' => ['rollback_mode_invalid', 'Invalid rollbackPolicy.mode'];
+        yield 'up list shape' => ['up_not_list', 'migration.up.statements must be list'];
+        yield 'up scalar' => ['up_scalar', 'migration.up.statements must be list'];
+        yield 'missing down' => ['missing_down', 'migration.down.statements must be list'];
+        yield 'down scalar type' => ['down_not_string', 'migration.down.statements must contain only strings'];
+        yield 'manual shape' => ['manual_not_array', 'migration.up.manual must be array'];
+        yield 'rollback policy mode' => ['rollback_mode_invalid', 'Invalid rollbackPolicy.mode: expected manual-only'];
+        yield 'stale rollback reasons' => ['rollback_reason_duplicate', 'Invalid rollbackPolicy'];
+        yield 'missing rollback reasons' => ['rollback_reason_missing', 'Invalid rollbackPolicy'];
+        yield 'missing direction' => ['missing_direction', 'missing migration.down'];
+        yield 'missing summary' => ['missing_summary', 'Invalid risk payload for down: expected object with summary'];
+        yield 'missing steps' => ['missing_steps', 'Invalid risk payload for down: expected one step per statement'];
+        yield 'bad compatibility' => ['bad_compatibility', 'invalid entry in migration.down.compatibility.breaking'];
+        yield 'manual zone needs a type' => ['manual_missing_type', 'migration.down.manual entries must have a type'];
+        yield 'manual zone names' => ['manual_invalid_table', 'migration.down.manual[].table must be a string'];
+        yield 'manual column list' => ['manual_bad_columns', 'migration.down.manual[].dropped must contain only strings'];
         yield 'risk summary values' => ['risk_summary_negative', 'summary values must be >= 0'];
         yield 'risk belongs to different SQL' => ['risk_statement', 'Invalid risk payload for up'];
+        yield 'unknown operation' => ['unknown_operation', 'Invalid risk payload for down: unknown operation at step 1'];
+        yield 'statement and risk both edited' => ['edited_statement', 'Plan checksum mismatch'];
         yield 'downgraded risk' => ['risk_downgraded', 'Invalid risk payload for down'];
         yield 'wrong idempotency' => ['idempotent', 'idempotent'];
         yield 'schema is a number' => ['invalid_schema_type', 'migration.schema must be a string'];
-        yield 'manual step id format' => ['manual_step_bad_id', 'migration.manualSteps[].id must match manual_<nnn>'];
+        yield 'manual step id format' => ['manual_step_bad_id', 'migration.up.manualSteps[].id must match up_manual_<nnn>'];
     }
 
     /**
@@ -160,7 +171,7 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
     {
         switch ($case) {
             case 'invalid_version':
-                $plan['version'] = 2;
+                $plan['version'] = 1;
                 break;
             case 'invalid_kind':
                 $plan['kind'] = 'unexpected-plan-kind';
@@ -178,43 +189,78 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
                 $plan['migration']['prev'] = 'wrong_prev_format';
                 break;
             case 'up_not_list':
-                $plan['migration']['statements']['up'] = ['k' => 'v'];
+                $plan['migration']['up']['statements'] = ['k' => 'v'];
                 break;
             case 'up_scalar':
-                $plan['migration']['statements']['up'] = 'not a list';
+                $plan['migration']['up']['statements'] = 'not a list';
                 break;
             case 'missing_down':
-                unset($plan['migration']['statements']['down']);
+                unset($plan['migration']['down']['statements']);
                 break;
             case 'down_not_string':
-                $plan['migration']['statements']['down'] = [1, 2];
+                $plan['migration']['down']['statements'] = [1, 2];
                 break;
             case 'manual_not_array':
-                $plan['migration']['manual'] = 'not-an-array';
+                $plan['migration']['up']['manual'] = 'not-an-array';
                 break;
             case 'rollback_mode_invalid':
                 $plan['migration']['rollbackPolicy']['mode'] = 'invalid-mode';
                 break;
+            case 'rollback_reason_duplicate':
+                $plan['migration']['rollbackPolicy']['reasons'][] = $plan['migration']['rollbackPolicy']['reasons'][0];
+                break;
+            case 'rollback_reason_missing':
+                unset($plan['migration']['rollbackPolicy']['reasons']);
+                break;
+            case 'missing_direction':
+                unset($plan['migration']['down']);
+                break;
+            case 'missing_summary':
+                unset($plan['migration']['down']['risk']['summary']);
+                break;
+            case 'missing_steps':
+                unset($plan['migration']['down']['risk']['steps']);
+                break;
+            case 'bad_compatibility':
+                $plan['migration']['down']['compatibility']['breaking'][0]['level'] = 'warning';
+                break;
+            case 'manual_missing_type':
+                unset($plan['migration']['down']['manual'][0]['type']);
+                break;
+            case 'manual_invalid_table':
+                $plan['migration']['down']['manual'][0]['table'] = 42;
+                break;
+            case 'manual_bad_columns':
+                $plan['migration']['down']['manual'][0]['dropped'] = [true];
+                break;
             case 'risk_summary_negative':
-                $plan['migration']['risk']['up']['summary']['safe'] = -1;
+                $plan['migration']['up']['risk']['summary']['safe'] = -1;
                 break;
             case 'risk_statement':
-                $plan['migration']['risk']['up']['steps'][0]['statement'] = 'unrelated';
+                $plan['migration']['up']['risk']['steps'][0]['statement'] = 'unrelated';
+                break;
+            case 'unknown_operation':
+                $plan['migration']['down']['risk']['steps'][0]['operation'] = 'unrelated';
+                break;
+            case 'edited_statement':
+                $sql = 'DROP TABLE IF EXISTS "another"';
+                $plan['migration']['down']['statements'][0] = $sql;
+                $plan['migration']['down']['risk']['steps'][0]['statement'] = $sql;
                 break;
             case 'risk_downgraded':
-                $plan['migration']['risk']['down']['overall'] = 'safe';
-                $plan['migration']['risk']['down']['steps'][0]['level'] = 'safe';
-                $plan['migration']['risk']['down']['summary'] = ['safe' => 1, 'recheck' => 0, 'manual' => 0];
+                $plan['migration']['down']['risk']['overall'] = 'safe';
+                $plan['migration']['down']['risk']['steps'][0]['level'] = 'safe';
+                $plan['migration']['down']['risk']['summary'] = ['safe' => 1, 'recheck' => 0, 'manual' => 0];
                 break;
             case 'idempotent':
-                $plan['migration']['idempotent'] = false;
+                $plan['migration']['up']['idempotent'] = false;
                 break;
             case 'invalid_schema_type':
                 $plan['migration']['schema'] = 0;
                 break;
             case 'manual_step_bad_id':
-                if (isset($plan['migration']['manualSteps'][0]) && is_array($plan['migration']['manualSteps'][0])) {
-                    $plan['migration']['manualSteps'][0]['id'] = 'wrong';
+                if (isset($plan['migration']['up']['manualSteps'][0]) && is_array($plan['migration']['up']['manualSteps'][0])) {
+                    $plan['migration']['up']['manualSteps'][0]['id'] = 'wrong';
                 } else {
                     $this->fail('Expected manualSteps[0] to exist for mutation case.');
                 }

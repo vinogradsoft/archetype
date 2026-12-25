@@ -29,6 +29,16 @@ final class LocalPath
         return $real !== false && self::isLocal($real) ? $real : false;
     }
 
+    /** Keep the final directory entry visible to lstat/is_link without resolving links. */
+    public static function directoryEntry(string $directory): string
+    {
+        $root = rtrim(str_replace('/', DIRECTORY_SEPARATOR, $directory), DIRECTORY_SEPARATOR);
+        while (str_ends_with($root, DIRECTORY_SEPARATOR . '.')) {
+            $root = rtrim(dirname($root), DIRECTORY_SEPARATOR);
+        }
+        return $root;
+    }
+
     public static function isRelative(string $path): bool
     {
         return self::isLocal($path) && !str_contains('/\\', $path[0]) && ($path[1] ?? null) !== ':';

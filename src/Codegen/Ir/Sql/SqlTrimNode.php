@@ -37,6 +37,12 @@ final class SqlTrimNode implements SqlNode
         return $this->children;
     }
 
+    /** @param SqlNode[] $children */
+    public function withChildren(array $children): self
+    {
+        return new self($children, $this->prefix, $this->suffix, $this->prefixOverrides, $this->suffixOverrides);
+    }
+
     public function getPrefix(): ?string
     {
         return $this->prefix;

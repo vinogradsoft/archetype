@@ -6,6 +6,7 @@ namespace Archetype\Cache;
 use Archetype\Database\Client;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Database\TransactionHookExecutor;
+use Archetype\Database\TransactionScope;
 
 /**
  * @internal Cache of database rows owned by one generated data access class.
@@ -47,7 +48,9 @@ final class QueryResultCache
         bool $read,
         ?int $ttl,
     ): array {
-        if ($client->getTransactionManager()->getLevel() > 0 || ($bind !== null && !CachePayload::isCacheable($bind))) {
+        $floatBytes = '';
+        if ($client->getTransactionManager()->getLevel() > 0
+            || ($bind !== null && !CachePayload::isCacheable($bind, floatBytes: $floatBytes))) {
             return $client->select($sql, $bind);
         }
 
@@ -63,7 +66,9 @@ final class QueryResultCache
             return $client->select($sql, $bind);
         }
 
-        $key = hash('xxh128', $clientName . "\0" . $region . "\0" . $sql . "\0" . serialize($bind));
+        // One tuple frames binary strings. Include the doubles' exact bytes because
+        // serialize_precision can round them. The prefix excludes pre-upgrade entries.
+        $key = 'q2:' . hash('xxh128', serialize([$clientName, $region, $sql, $bind, $floatBytes]));
         if ($read) {
             try {
                 $entry = $store->get($key);
@@ -116,7 +121,8 @@ final class QueryResultCache
     public function beforeWrite(TransactionExecutor $transaction, array $regions = []): ?\Closure
     {
         $targets = $regions === [] ? $this->regions : $regions;
-        if ($transaction->getLevel() === 0) {
+        $transaction = TransactionScope::activeHooks($transaction);
+        if ($transaction === null) {
             $reserved = [];
             foreach ($targets as $region) {
                 $reserved[$region] = $this->revisions->beginInvalidation($region);
@@ -127,10 +133,6 @@ final class QueryResultCache
                 }
             };
         }
-        if (!$transaction instanceof TransactionHookExecutor) {
-            throw new \LogicException('Query cache invalidation requires transaction hooks.');
-        }
-
         // A synchronization callback may already have opened another transaction
         // on this executor. Within one root scope a callback survives a released
         // savepoint, but disappears when the savepoint is rolled back.

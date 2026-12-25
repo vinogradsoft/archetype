@@ -29,30 +29,20 @@ final readonly class SchemaMigrationExecutor
             throw new ToolException('Schema apply requires a connection outside a transaction.', ToolException::EXIT_DB);
         }
 
-        $log = new SchemaMigrationLog($this->client, $migration);
         try {
-            $previous = $log->prepare();
+            $log = SchemaMigrationLog::prepare($this->client, $migration);
         } catch (\Throwable $failure) {
             throw self::failure('Cannot prepare migration history: ' . $failure->getMessage(), $failure);
         }
-        $options = $migration->options;
-        if (!$options->force && $previous !== null) {
-            $status = SchemaMigrationHistory::normalizeStatus($previous);
-            if ($status === 'success') {
-                return null;
-            }
-            if ($status !== 'failed') {
-                throw new ToolException(
-                    "Migration status is {$status}. Check the database and concurrent runs before using --force.",
-                    ToolException::EXIT_DB
-                );
-            }
+        if ($log === null) {
+            return null;
         }
 
+        $options = $migration->options;
         $retry = new RetryPolicy($options->retryAttempts, $options->retryBaseDelayMs, $options->retryMaxDelayMs);
         for ($attempt = 0; ; $attempt++) {
             try {
-                $started = $log->start($previous);
+                $started = $log->start($attempt > 0);
             } catch (\Throwable $failure) {
                 throw self::failure('Cannot start migration history: ' . $failure->getMessage(), $failure);
             }
@@ -77,7 +67,6 @@ final readonly class SchemaMigrationExecutor
                 if (!$migration->transactional || !$retry->shouldRetry($failure, $attempt)) {
                     throw self::failure($failure->getMessage(), $failure);
                 }
-                $previous = 'failed';
                 $delay = $retry->delayMs($attempt);
                 if ($delay > 0) {
                     usleep($delay * 1000);

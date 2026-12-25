@@ -357,7 +357,7 @@ XML);
         $posts = $mapper->publicMethod('findPostsByUser');
 
         $this->assertStringNotContainsString('buildKey', $mapperCode);
-        self::assertStringContainsString("isset(\$row['post_id'])", $posts);
+        self::assertStringContainsString("IdentityKey::column(\$row['post_id'] ??", $posts);
         $this->assertStringNotContainsString('rowHasAnyValue', $mapperCode);
         self::assertStringContainsString('collectionBuckets', $posts);
         self::assertStringContainsString("assignKey(\$root, 'comments'", $posts);

@@ -35,7 +35,7 @@ final class MappedReads
                     $this->operation($map, $write);
                 }
             }
-            foreach ($plan->refresh->arguments ?? [] as $argument) {
+            foreach ($plan->refreshSource->arguments ?? [] as $argument) {
                 $this->add($map, $argument['property']);
             }
             if ($map->hasRelations()) {
@@ -71,6 +71,12 @@ final class MappedReads
     private function operation(ResultMapIr $map, WriteOperationPlan $write): void
     {
         foreach ($write->steps as $step) {
+            if ($step->policy?->tenant !== null) {
+                $this->add($map, $step->policy->tenant);
+            }
+            foreach ($step->policy->assignments ?? [] as $property => $_) {
+                $this->add($map, $property);
+            }
             foreach ($step->arguments as $argument) {
                 if (is_string($argument)) {
                     $this->add($map, $argument);
@@ -110,8 +116,16 @@ final class MappedReads
                     $this->add($map, $step->relation->getProperty());
                 }
                 if ($step instanceof RelationWriteStep) {
+                    if ($step->policy?->tenant !== null) {
+                        $this->add($map, $step->policy->tenant);
+                    }
+                    foreach ($step->policy->childTenants ?? [] as [$child, $path]) {
+                        if ($path !== null) {
+                            $this->add($child, $path);
+                        }
+                    }
                     foreach ($step->arguments as $argument) {
-                        if ($argument['property'] !== null) {
+                        if (is_array($argument) && $argument['property'] !== null) {
                             $this->add($argument['child'] ? $step->target->map : $map, $argument['property']);
                         }
                     }
