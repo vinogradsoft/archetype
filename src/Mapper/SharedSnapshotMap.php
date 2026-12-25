@@ -89,6 +89,16 @@ final class SharedSnapshotMap
     }
 
     /**
+     * @internal Establish a baseline from an application object on attach, merge or explicit snapshot.
+     * @param array<string, mixed> $values
+     */
+    public function setBaseline(string $type, string $key, object $entity, array $values): void
+    {
+        $known = $this->projection($entity);
+        $this->put($type, $key, $known === null ? $values : SnapshotProperties::initializedValues($entity, $values, $known));
+    }
+
+    /**
      * @internal Generated readers share a literal projection across rows. A null field mask denotes attach or merge.
      * @param Projection $projection
      * @param list<string> $initialProperties
@@ -114,10 +124,18 @@ final class SharedSnapshotMap
      * @internal
      * @param array<string, true> $properties
      * @param (callable(object):array<string, mixed>)|null $reader
+     * @param list<string> $initialProperties Unedited slots outside the completed projection.
      */
-    public function recordLoaded(object $entity, array $properties, ?callable $reader = null): void
-    {
+    public function recordLoaded(
+        object $entity,
+        array $properties,
+        ?callable $reader = null,
+        array $initialProperties = [],
+    ): void {
         $known = $this->projection($entity) ?? [];
+        if ($initialProperties !== []) {
+            $this->properties->remember($entity, $initialProperties, $properties + $known);
+        }
         $previous = $this->loaded[$entity] ?? null;
         if ($reader !== null && isset($previous['reader']) && $known !== []) {
             $next = ['fields' => $properties, 'reader' => $reader];

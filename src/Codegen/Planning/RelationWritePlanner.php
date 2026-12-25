@@ -16,8 +16,11 @@ use Archetype\Codegen\Php\GeneratedNames;
  */
 final readonly class RelationWritePlanner
 {
-    /** @param array<string, UpdateFieldPlan> $fields */
-    public function __construct(private LinkedMapping $linked, private array $fields) {}
+    /**
+     * @param array<string, UpdateFieldPlan> $fields
+     * @param array<string, SqlPlan> $queries
+     */
+    public function __construct(private LinkedMapping $linked, private array $fields, private array $queries) {}
 
     public function plan(ResultMapIr $owner, ?GraphInsertPlan $insert): RelationWritePlan
     {
@@ -271,9 +274,14 @@ final readonly class RelationWritePlanner
             $writeChild = !$writeOwner && $statement->write->writeParam === $childParam;
         }
 
+        $policy = GraphPolicyPlan::plan($this->linked, $owner, $statement, $this->queries[$id], relation: true, child: $childMap);
         $arguments = [];
         $needsChild = false;
         foreach ($statement->getParamOrder() as $param) {
+            if (isset($policy->arguments[$param])) {
+                $arguments[$param] = $policy->arguments[$param];
+                continue;
+            }
             $property = null;
             if ($param === $ownerParam || $param === $childParam) {
                 $child = $param === $childParam;
@@ -303,7 +311,7 @@ final readonly class RelationWritePlanner
             default => SnapshotAction::EVICT_TYPE,
         };
         return new RelationWriteStep(
-            $relation, $target, $id, $this->linked->graph->dmlMethod($id), $arguments, $needsChild, $snapshot,
+            $relation, $target, $id, $this->linked->graph->dmlMethod($id), $arguments, $needsChild, $snapshot, $policy,
         );
     }
 }

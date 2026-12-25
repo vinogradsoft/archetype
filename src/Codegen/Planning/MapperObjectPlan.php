@@ -24,11 +24,12 @@ final readonly class MapperObjectPlan
     ) {}
 
     /** @return list<string> Slots a constructor or setter may have initialized on any concrete target. */
-    public function initialProperties(ResultMapIr $map): array
+    public function initialProperties(ResultMapIr $map, bool $completing = false): array
     {
-        $properties = $this->results[$map->getId()]->initialProperties;
-        foreach ($this->discriminators[$map->getId()]->targets ?? [] as $target) {
-            $properties = array_merge($properties, $this->results[$target->getId()]->initialProperties);
+        $properties = [];
+        foreach ([$map, ...($this->discriminators[$map->getId()]->targets ?? [])] as $target) {
+            $plan = $this->results[$target->getId()];
+            $properties = array_merge($properties, $completing ? $plan->completionProperties : $plan->initialProperties);
         }
         return array_values(array_unique($properties));
     }

@@ -133,7 +133,7 @@ final readonly class SingleRowUpdatePlanner
             $property = $read->property;
             $field = $map->findField($property);
             if ($field === null || strtoupper($field->getColumn()) !== $column || $field->getConverter() !== null
-                || PropertyAccessPlanner::readAccess($mapper, $map, $field) === 'getter'
+                || $mapper->getReadAccess($map, $field) === 'getter'
                 || MappedProperty::find($class, $property)?->hasHooks() !== false) {
                 return null;
             }

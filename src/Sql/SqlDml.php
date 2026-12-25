@@ -9,8 +9,6 @@ namespace Archetype\Sql;
  */
 final readonly class SqlDml
 {
-    private const array MYSQL_UPDATE_MODIFIERS = ['LOW_PRIORITY', 'IGNORE'];
-
     /**
      * @param array<string, string|false>|null $columns Column to direct parameter path, or false for other values.
      * @param list<string> $where Predicate tokens, excluding the surrounding clauses.
@@ -84,7 +82,8 @@ final readonly class SqlDml
             }
             if ($token === '(' || $token === '[') {
                 $stack[] = $token === '(' ? ')' : ']';
-            } elseif (str_contains(SqlLexer::IDENTIFIER_START, $token[0]) || ord($token[0]) > 127) {
+            } elseif (str_contains(SqlLexer::IDENTIFIER_START, $token[0]) || ord($token[0]) > 127
+                || ($dialect === 'mysql' && $token[0] === '$')) {
                 $names[$i] = substr($sql, $offset, strlen($token));
             } elseif (strlen($token) > 2 && str_contains('"`[', $token[0])) {
                 $names[$i] = $token;
@@ -160,14 +159,14 @@ final readonly class SqlDml
         }
         // UPDATE IGNORE t can also update a table named ignore with alias t.
         $only = $kind !== 'INSERT' && ($outer[$i] ?? '') === 'ONLY';
-        $modifiers = $kind === 'UPDATE' ? self::MYSQL_UPDATE_MODIFIERS : [];
-        if ($dialect === 'portable' && ($only || in_array($outer[$i] ?? '', $modifiers, true))) {
+        $modifiers = $kind === 'UPDATE' ? SqlKeywords::MYSQL_UPDATE_MODIFIERS : [];
+        if ($dialect === 'portable' && ($only || isset($modifiers[$outer[$i] ?? '']))) {
             return null;
         }
         if ($dialect === 'standard' && $only) {
             ++$i;
         } elseif ($dialect === 'mysql') {
-            foreach ($modifiers as $modifier) {
+            foreach ($modifiers as $modifier => $_) {
                 if (($outer[$i] ?? '') === $modifier) {
                     ++$i;
                 }

@@ -4,15 +4,14 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Codegen\Output\FilePublication;
-use Archetype\Codegen\Output\OutputDirectory;
+use Archetype\Codegen\Output\OutputException;
+use Archetype\Codegen\Output\PublicationPaths;
 use Archetype\Util\LocalPath;
 
 /** @internal Publishes one complete XML export and its optional report. */
 final readonly class XmlMergeOutput
 {
-    private const string MANIFEST = '.archetype-xml-merge.json';
-    private const string STAGING = '.archetype-xml-merge.tmp';
-
+    private PublicationPaths $paths;
     private ?string $directory;
     /** @var array<string,string> File name => XML. */
     private array $files;
@@ -21,9 +20,10 @@ final readonly class XmlMergeOutput
     public function __construct(?string $directory, private ?string $report, array $mergedXml)
     {
         if (($directory !== null && !LocalPath::isLocal($directory)) || ($report !== null && !LocalPath::isLocal($report))) {
-            throw new ToolException('Expected a local XML output path', ToolException::EXIT_INVALID_INPUT);
+            throw new OutputException('Expected a local XML output path');
         }
-        $this->directory = $directory === null ? null : self::directory($directory);
+        $this->paths = new PublicationPaths();
+        $this->directory = $directory === null ? null : $this->paths->select($directory, xml: true);
         $files = [];
         if ($this->directory !== null) {
             foreach ($mergedXml as $key => $xml) {
@@ -46,76 +46,84 @@ final readonly class XmlMergeOutput
         if ($dir === null && $this->report === null) {
             return;
         }
-        $report = $this->report === null ? null : $this->reportJson($this->report, $result, $pretty);
-        if ($dir === null) {
-            $this->publish([], [], $report);
-            return;
-        }
-
-        $outRoot = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-        foreach ($result->inputPaths as $path) {
-            $input = LocalPath::resolve($path);
-            if ($input === false || LocalPath::contains($dir, $input) || LocalPath::contains($input, $dir)) {
-                throw new ToolException("Use separate XML input and output paths: {$path} and {$dir}", ToolException::EXIT_INVALID_INPUT);
+        if ($dir !== null) {
+            foreach ($result->inputPaths as $path) {
+                $input = LocalPath::resolve($path);
+                if ($input === false || LocalPath::contains($dir, $input) || LocalPath::contains($input, $dir)) {
+                    throw new OutputException("Use separate XML input and output paths: {$path} and {$dir}");
+                }
             }
         }
 
-        // Only one writer can verify and replace this directory's previous export at a time.
-        $stage = $outRoot . self::STAGING;
-        if (!@mkdir($stage, 0700)) {
-            throw new ToolException("Cannot start XML export, check for an unfinished export: {$stage}", ToolException::EXIT_IO);
-        }
-        $complete = false;
+        $report = $this->report === null ? null : $this->prepareReport($this->report, $result, $pretty);
         try {
-            $previous = self::verifiedFiles($dir);
-            $contents = $this->files;
-            $next = array_map(static fn(string $xml): string => hash('sha256', $xml), $this->files);
-            $contents[self::MANIFEST] = self::manifest($next);
-            $next[self::MANIFEST] = hash('sha256', $contents[self::MANIFEST]);
-
-            $remove = array_diff_assoc($previous, $next);
-            $writes = array_intersect_key($contents, array_diff_assoc($next, $previous));
-            $this->publish($writes, $remove, $report);
-            $complete = true;
-        } finally {
-            if (!OutputDirectory::removeIfEmpty($stage) && $complete) {
-                throw new ToolException("Published files but could not remove staging directory: {$stage}", ToolException::EXIT_IO);
+            $stage = null;
+            $writes = $backups = [];
+            if ($dir !== null) {
+                $this->paths->ensure($dir);
+                $stage = $dir . DIRECTORY_SEPARATOR . PublicationPaths::XML_STAGE;
+                $this->paths->ensure($stage, temporary: true, lock: true);
+                [$writes, $backups] = $this->plan($dir, $stage);
             }
+            if ($report !== null) {
+                // A previous XML publisher may have replaced the report before we took
+                // the lock. Observe it with the XML plan, before creating missing parents.
+                $target = $report['path'];
+                $parent = dirname($target);
+                clearstatcache(true);
+                $exists = PublicationPaths::exists($target);
+                $this->paths->ensure($parent);
+                $this->paths->checkDirectory($parent);
+                $report['previous'] = $exists ? $this->paths->hash($target) : null;
+            }
+            $retained = (new FilePublication($this->paths))->publish($stage, $writes, $backups, $report);
+        } catch (\Throwable $failure) {
+            $this->paths->abort($failure);
         }
+        $this->paths->finish($retained);
     }
 
-    private static function directory(string $path): string
+    /** @return array{array<string,string>,array<string,array{string,string}>} */
+    private function plan(string $dir, string $stage): array
     {
-        clearstatcache(true);
-        if (is_link(LocalPath::directoryEntry($path))) {
-            throw new ToolException("Refusing a linked XML export directory: {$path}", ToolException::EXIT_INVALID_INPUT);
+        $previous = $this->verifiedFiles($dir);
+        $contents = $this->files;
+        $next = array_map(static fn(string $xml): string => hash('sha256', $xml), $this->files);
+        $contents[PublicationPaths::XML_MANIFEST] = self::manifest($next);
+        $next[PublicationPaths::XML_MANIFEST] = hash('sha256', $contents[PublicationPaths::XML_MANIFEST]);
+        $writes = $backups = [];
+        foreach (array_diff_assoc($next, $previous) as $name => $_) {
+            $writes[$dir . DIRECTORY_SEPARATOR . $name] = $contents[$name];
         }
-        if (!is_dir($path) && !@mkdir($path, 0775, true) && !is_dir($path)) {
-            throw new ToolException("Cannot create XML merge directory: {$path}", ToolException::EXIT_IO);
+        foreach (array_diff_assoc($previous, $next) as $name => $hash) {
+            $backup = $stage . DIRECTORY_SEPARATOR . 'old-' . count($backups);
+            $backups[$dir . DIRECTORY_SEPARATOR . $name] = [$backup, $hash];
         }
-        $dir = LocalPath::resolve($path);
-        if ($dir === false) {
-            throw new ToolException("Cannot resolve XML merge directory: {$path}", ToolException::EXIT_IO);
-        }
-        return $dir;
+        return [$writes, $backups];
     }
 
-    private function reportJson(string $path, XmlMergeResult $result, bool $pretty): string
+    /** @return array{path:string,contents:string} */
+    private function prepareReport(string $path, XmlMergeResult $result, bool $pretty): array
     {
-        $parts = explode(DIRECTORY_SEPARATOR, strtolower($path));
+        $path = str_replace('/', DIRECTORY_SEPARATOR, $path);
+        PublicationPaths::checkDestination($path);
+        $parent = $this->paths->select(dirname($path), xml: true);
+        $target = rtrim($parent, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . basename($path);
         if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'xml'
-            || array_intersect($parts, [self::MANIFEST, self::STAGING]) !== []
-            || is_link($path) || (is_file($path) && !OutputDirectory::isRegularFile($path))
-            || in_array(LocalPath::resolve($path), $result->files, true)
+            || is_link($target) || in_array(LocalPath::resolve($target), $result->files, true)
         ) {
-            throw new ToolException("Unsafe XML merge report path: {$path}", ToolException::EXIT_INVALID_INPUT);
+            throw new OutputException("Unsafe XML merge report path: {$path}");
         }
-        if (file_exists($path) && !is_file($path)) {
-            throw new ToolException("Expected a report file: {$path}", ToolException::EXIT_IO);
+        if (($this->directory !== null && LocalPath::contains($target, $this->directory))
+            || str_ends_with($path, DIRECTORY_SEPARATOR) || in_array(basename($path), ['.', '..'], true)
+            || (file_exists($target) && !is_file($target))) {
+            throw new OutputException("Expected a report file: {$path}", io: true);
         }
-        self::directory(dirname($path));
         $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | ($pretty ? JSON_PRETTY_PRINT : 0);
-        return json_encode($result->toReportArray(), $flags | JSON_THROW_ON_ERROR);
+        return [
+            'path' => $target,
+            'contents' => json_encode($result->toReportArray(), $flags | JSON_THROW_ON_ERROR),
+        ];
     }
 
     /** @param array<string,string> $hashes */
@@ -126,15 +134,15 @@ final readonly class XmlMergeOutput
     }
 
     /** @return array<string,string> File name => verified SHA-256. */
-    private static function verifiedFiles(string $dir): array
+    private function verifiedFiles(string $dir): array
     {
-        $manifest = $dir . DIRECTORY_SEPARATOR . self::MANIFEST;
+        $manifest = $dir . DIRECTORY_SEPARATOR . PublicationPaths::XML_MANIFEST;
         $paths = self::xmlPaths($dir);
         if (!is_link($manifest) && !file_exists($manifest)) {
             if ($paths === []) {
                 return [];
             }
-            throw new ToolException("Unmanaged XML file, use a clean output directory: {$paths[0]}", ToolException::EXIT_INVALID_INPUT);
+            throw new OutputException("Unmanaged XML file, use a clean output directory: {$paths[0]}");
         }
 
         // Reconstruct the manifest from disk. JSON is never a source of paths for writes or deletions.
@@ -142,16 +150,15 @@ final readonly class XmlMergeOutput
         foreach ($paths as $path) {
             $name = basename($path);
             if (preg_match('/^\d{4,}-[A-Za-z0-9_.-]+\.xml\z/', $name) !== 1) {
-                throw new ToolException("Unmanaged XML file: {$path}", ToolException::EXIT_INVALID_INPUT);
+                throw new OutputException("Unmanaged XML file: {$path}");
             }
-            $files[$name] = OutputDirectory::hash($path);
+            $files[$name] = $this->paths->hash($path);
         }
         $expected = self::manifest($files);
-        $actual = OutputDirectory::isRegularFile($manifest)
-            ? LocalPath::read($manifest, strlen($expected) + 1)
-            : false;
+        $this->paths->file($manifest);
+        $actual = LocalPath::read($manifest, strlen($expected) + 1);
         if ($files !== [] && $actual === $expected) {
-            $files[self::MANIFEST] = hash('sha256', $actual);
+            $files[PublicationPaths::XML_MANIFEST] = hash('sha256', $actual);
             return $files;
         }
 
@@ -161,11 +168,11 @@ final readonly class XmlMergeOutput
             foreach ($files as $name => $hash) {
                 if (($recorded[$name] ?? null) !== $hash) {
                     $path = $dir . DIRECTORY_SEPARATOR . $name;
-                    throw new ToolException("Unmanaged or modified XML file: {$path} (manifest: {$manifest})", ToolException::EXIT_INVALID_INPUT);
+                    throw new OutputException("Unmanaged or modified XML file: {$path} (manifest: {$manifest})");
                 }
             }
         }
-        throw new ToolException("Invalid or incomplete XML export manifest: {$manifest}", ToolException::EXIT_INVALID_INPUT);
+        throw new OutputException("Invalid or incomplete XML export manifest: {$manifest}");
     }
 
     /** @return list<string> */
@@ -182,43 +189,15 @@ final readonly class XmlMergeOutput
                     continue;
                 }
                 $path = $entry->getPathname();
-                if ($entries->getDepth() !== 0 || !OutputDirectory::isRegularFile($path)) {
-                    throw new ToolException("Unexpected XML export path: {$path}", ToolException::EXIT_INVALID_INPUT);
+                if ($entries->getDepth() !== 0 || !$entry->isFile() || $entry->isLink()) {
+                    throw new OutputException("Unexpected XML export path: {$path}");
                 }
                 $paths[] = $path;
             }
         } catch (\UnexpectedValueException $error) {
-            throw new ToolException("Cannot inspect XML export in {$dir}: " . $error->getMessage(), ToolException::EXIT_IO);
+            throw new OutputException("Cannot inspect XML export in {$dir}: " . $error->getMessage(), io: true);
         }
         sort($paths, SORT_STRING);
         return $paths;
-    }
-
-    /**
-     * Stage all writes before replacing verified files. Publish the report last, on its own filesystem.
-     * @param array<string,string> $writes File name => new contents.
-     * @param array<string,string> $remove File name => previous SHA-256, including replacements.
-     */
-    private function publish(array $writes, array $remove, ?string $report): void
-    {
-        $root = $this->directory . DIRECTORY_SEPARATOR;
-        $stage = $root . self::STAGING;
-        $files = $backups = [];
-        foreach ($writes as $name => $contents) {
-            $files[$root . $name] = $contents;
-        }
-        foreach ($remove as $name => $hash) {
-            $backup = $stage . DIRECTORY_SEPARATOR . 'old-' . count($backups);
-            $backups[$root . $name] = [$backup, $hash];
-        }
-        $last = null;
-        if ($report !== null && $this->report !== null) {
-            $last = [
-                'path' => $this->report,
-                'tmp' => dirname($this->report) . DIRECTORY_SEPARATOR . '.archetype-report-' . bin2hex(random_bytes(10)),
-                'contents' => $report,
-            ];
-        }
-        FilePublication::publish($stage, $files, $backups, $last);
     }
 }

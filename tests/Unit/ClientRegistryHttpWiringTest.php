@@ -8,7 +8,6 @@ use Archetype\Database\HttpClientPolicy;
 use Archetype\Database\HttpTransportInterface;
 use Archetype\Database\HttpTransportResponse;
 use Archetype\Database\NativeHttpTransport;
-use Archetype\Database\ObjectHttpTransportBridge;
 use PHPUnit\Framework\TestCase;
 
 /** @group security */
@@ -57,12 +56,13 @@ final class ClientRegistryHttpWiringTest extends TestCase
             return ['93.184.216.' . count($dns)];
         };
         $transport = $native ? new NativeHttpTransport(
-            static function (string $uri, array $options) use (&$calls): array {
+            static function (string $uri, array $options) use (&$calls): int {
                 $calls[] = [$uri, $options[CURLOPT_RESOLVE] ?? null, $options[CURLOPT_PROXY] ?? null];
                 $response = str_ends_with($uri, '/token')
                     ? RecordingHttpTransport::token()
                     : RecordingHttpTransport::data(count($calls));
-                return ['statusCode' => $response->statusCode, 'body' => $response->body];
+                $options[CURLOPT_WRITEFUNCTION](null, $response->body);
+                return $response->statusCode;
             }
         ) : new RecordingHttpTransport();
         $registry = new ClientRegistry($source === 'shared' ? $transport : null, $resolver);
@@ -86,7 +86,7 @@ final class ClientRegistryHttpWiringTest extends TestCase
 
     public static function incompatibleTransports(): iterable
     {
-        foreach (['transport', 'shared', 'http_client', 'shared object', 'bridge'] as $source) {
+        foreach (['transport', 'shared'] as $source) {
             yield $source . ' default' => [$source, self::API];
             yield $source . ' production with OAuth' => [$source, self::PRODUCTION];
             yield $source . ' strict internal' => [$source, ['allow_private_network' => true] + self::PRODUCTION];
@@ -96,27 +96,15 @@ final class ClientRegistryHttpWiringTest extends TestCase
     /** @dataProvider incompatibleTransports */
     public function testTransportWithoutPinningIsRejectedAtClientCreation(string $source, array $config): void
     {
-        $legacy = new class {
-            public int $calls = 0;
-            public function post(): never { ++$this->calls; throw new \LogicException('Unexpected call'); }
-        };
         $transport = new RecordingHttpTransport(false);
-        $shared = match ($source) {
-            'shared' => $transport,
-            'shared object' => $legacy,
-            default => null,
-        };
-        $config += match ($source) {
-            'http_client' => ['http_client' => $legacy],
-            'bridge' => ['transport' => new ObjectHttpTransportBridge($legacy)],
-            'transport' => ['transport' => $transport],
-            default => [],
-        };
+        $shared = $source === 'shared' ? $transport : null;
+        if ($source === 'transport') {
+            $config['transport'] = $transport;
+        }
         $registry = new ClientRegistry($shared, static fn(): array => ['93.184.216.34']);
         $registry->registerHttp('api', $config);
         $this->assertRefused(fn() => $registry->get('api'), 'IP pinning');
         self::assertSame([], $transport->calls);
-        self::assertSame(0, $legacy->calls);
         if ($shared === null && isset($config['oauth']) && !isset($config['allow_private_network'])) {
             self::assertStringContainsString('IP pinning', HttpClientPolicy::productionViolation($config));
         }
@@ -165,9 +153,10 @@ final class ClientRegistryHttpWiringTest extends TestCase
             $answers = [[], [], ['93.184.216.34']];
             $resolver = static function () use (&$answers): array { return array_shift($answers); };
             $calls = [];
-            $transport = new NativeHttpTransport(static function (string $uri, array $options) use (&$calls): array {
+            $transport = new NativeHttpTransport(static function (string $uri, array $options) use (&$calls): int {
                 $calls[] = $options[CURLOPT_RESOLVE] ?? null;
-                return ['statusCode' => 200, 'body' => '[]'];
+                $options[CURLOPT_WRITEFUNCTION](null, '[]');
+                return 200;
             });
             $registry = new ClientRegistry($transport, $resolver);
             $registry->registerHttp('api', self::API + $options);
@@ -209,9 +198,10 @@ final class ClientRegistryHttpWiringTest extends TestCase
             return ['93.184.216.' . ++$dns];
         };
         $calls = [];
-        $transport = new NativeHttpTransport(static function (string $uri, array $options) use (&$calls): array {
+        $transport = new NativeHttpTransport(static function (string $uri, array $options) use (&$calls): int {
             $calls[] = $options[CURLOPT_RESOLVE] ?? null;
-            return ['statusCode' => count($calls) === 1 ? 503 : 200, 'body' => '{"rows":[{"wind":1}]}'];
+            $options[CURLOPT_WRITEFUNCTION](null, '{"rows":[{"wind":1}]}');
+            return count($calls) === 1 ? 503 : 200;
         });
         $registry = new ClientRegistry($transport, $resolver);
         $registry->registerHttp('api', self::API);
@@ -281,60 +271,34 @@ final class ClientRegistryHttpWiringTest extends TestCase
         self::assertSame([null, null, null, null], array_column($transport->calls, 1));
     }
 
-    public function testSharedAndExplicitBridgesCanDelegateBothRequests(): void
-    {
-        foreach (['shared', 'http_client', 'transport'] as $source) {
-            $legacy = new class {
-                public array $calls = [];
-
-                public function post(string $uri, array $options): self
-                {
-                    $this->calls[] = [$uri, $options];
-                    return $this;
-                }
-
-                public function getStatusCode(): int { return 200; }
-
-                public function getBody(): string
-                {
-                    return count($this->calls) === 1
-                        ? '{"access_token":"test-token","expires_in":3600}'
-                        : '{"rows":[{"wind":7}]}';
-                }
-            };
-            $registry = new ClientRegistry(
-                $source === 'shared' ? $legacy : null,
-                static fn() => self::fail('Resolution was delegated'),
-            );
-            $options = match ($source) {
-                'http_client' => ['http_client' => $legacy],
-                'transport' => ['transport' => new ObjectHttpTransportBridge($legacy)],
-                default => [],
-            };
-            $registry->registerHttp('api', $options + ['allow_private_network' => true, 'strict_dns_resolution' => false] + self::PRODUCTION);
-            self::assertSame([['wind' => 7]], $registry->get('api')->select('SELECT wind'));
-            self::assertSame([self::OAUTH['oauth']['token_url'], self::API['base_uri'] . '/select'], array_column($legacy->calls, 0));
-            self::assertSame('client_credentials', $legacy->calls[0][1]['form_params']['grant_type']);
-            self::assertSame('Bearer test-token', $legacy->calls[1][1]['headers']['Authorization']);
-            foreach ($legacy->calls as [, $request]) {
-                self::assertFalse($request['allow_redirects']);
-                self::assertFalse($request['http_errors']);
-            }
-        }
-    }
-
-    public function testExplicitTransportOverridesARegistryBridgeWithoutWeakeningThePolicy(): void
+    public function testLegacyClientIsRefusedEvenWithDelegatedResolution(): void
     {
         $legacy = new class {
             public function post(): never { throw new \LogicException('Unexpected fallback'); }
         };
+        foreach (['http_client', 'transport'] as $option) {
+            $config = [$option => $legacy] + self::PRODUCTION;
+            self::assertStringContainsString('HttpTransportInterface', HttpClientPolicy::productionViolation($config));
+            $registry = new ClientRegistry(dnsResolver: static fn() => self::fail('Resolution was delegated'));
+            $registry->registerHttp('api', ['allow_private_network' => true, 'strict_dns_resolution' => false] + $config);
+            $this->assertRefused(fn() => $registry->get('api'), 'HttpTransportInterface');
+        }
+        $this->expectException(\TypeError::class);
+        $this->expectExceptionMessage('HttpTransportInterface');
+        new ClientRegistry($legacy);
+    }
+
+    public function testExplicitTransportOverridesTheRegistryDefaultWithoutWeakeningThePolicy(): void
+    {
+        $fallback = new RecordingHttpTransport(false);
         $transport = new RecordingHttpTransport();
-        $registry = new ClientRegistry($legacy, static fn(): array => ['93.184.216.34']);
-        $options = ['transport' => $transport, 'http_client' => $legacy] + self::PRODUCTION;
+        $registry = new ClientRegistry($fallback, static fn(): array => ['93.184.216.34']);
+        $options = ['transport' => $transport] + self::PRODUCTION;
         self::assertTrue(HttpClientPolicy::isProductionSafe($options));
         $registry->registerHttp('api', $options);
         $registry->get('api')->select('SELECT 1');
         self::assertSame(array_fill(0, 4, ['93.184.216.34']), array_column($transport->calls, 1));
+        self::assertSame([], $fallback->calls);
     }
 
     private function assertRefused(callable $action, string $expected): void
@@ -360,14 +324,26 @@ final class RecordingHttpTransport implements HttpTransportInterface
 
     public function supportsIpPinning(): bool { return $this->pinning; }
 
-    public function postJson(string $uri, array $headers, string $jsonBody, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
-    {
+    public function postJson(
+        string $uri,
+        array $headers,
+        string $jsonBody,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
+    ): HttpTransportResponse {
         $this->calls[] = [$uri, $pinnedIps];
         return self::data(count($this->calls));
     }
 
-    public function postForm(string $uri, array $headers, array $formParams, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
-    {
+    public function postForm(
+        string $uri,
+        array $headers,
+        array $formParams,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
+    ): HttpTransportResponse {
         $this->calls[] = [$uri, $pinnedIps];
         return self::token();
     }

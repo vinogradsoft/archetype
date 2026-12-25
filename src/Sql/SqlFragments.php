@@ -6,8 +6,8 @@ namespace Archetype\Sql;
 final class SqlFragments
 {
     /**
-     * Join fragments with runtime substitutions. Check the actual neighbours,
-     * including those exposed by empty substitutions, without rescanning the SQL.
+     * Check bindings at their actual joins, including those exposed by empty substitutions.
+     * A nested result can still lose a trim prefix or acquire the start of an identifier.
      * @internal
      * @param list<string> $parts
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
@@ -19,8 +19,19 @@ final class SqlFragments
         string $close = '',
         string $dialect = 'portable',
         bool $identifiers = false,
+        bool $nested = false,
     ): string {
         $sql = $open . implode($separator, $parts) . $close;
+        if (!$nested && $dialect !== 'mysql'
+            && (($dialect !== 'standard' && SqlLexicalRules::mayHaveSqliteColonName($sql))
+                || (str_contains($sql, '$') && SqlLexicalRules::mayHaveDollarNumber($sql)))) {
+            // The run can span any number of fragments. Inspect it in its final lexical context.
+            foreach (SqlLexer::scan($sql, SqlScan::MapperParameters, $dialect) as $at => $name) {
+                if (($sql[$at] === '$' && ctype_digit($name[0])) || ($sql[$at] === ':' && $name[0] === ':')) {
+                    throw new \RuntimeException('Text substitution creates a SQL parameter. Separate the parameter from adjacent text');
+                }
+            }
+        }
         $offset = strlen($open);
         $checked = 0;
         $previous = $open;
@@ -59,7 +70,7 @@ final class SqlFragments
         if ($right === '.' && SqlLexer::trailingParameter($left) !== null) {
             return $left . '.';
         }
-        if (SqlLexer::parameterAtJoin($left, $right, $dialect) !== null) {
+        if (SqlLexer::parameterAtJoin($left, $right, $dialect, checkCombined: false) !== null) {
             throw new \RuntimeException('Text substitution changes a SQL parameter. Separate the parameter from adjacent text');
         }
         if ($right === ':' && str_ends_with($left, ':')) {
@@ -100,6 +111,57 @@ final class SqlFragments
         return $start === 0 ? $sql : $out . substr($sql, $start);
     }
 
+    /**
+     * SQL supplied at runtime can contain dollar literals the compiler never
+     * saw. Only decode PDO's escaped operators in code outside protected spans.
+     * @internal
+     */
+    public static function specializePostgresSql(string $sql, bool $unescapeOperators): string
+    {
+        if (!$unescapeOperators && !SqlLexicalRules::mayHaveDollarQuote($sql)) {
+            return $sql;
+        }
+        $out = '';
+        $start = 0;
+        foreach (SqlLexer::scan($sql, SqlScan::Spans, 'standard') as $at => $span) {
+            if (!$unescapeOperators && $span[0] !== '$') {
+                continue;
+            }
+            $code = substr($sql, $start, $at - $start);
+            $out .= $unescapeOperators ? str_replace('??', '?', $code) : $code;
+            $out .= $span[0] === '$' ? self::postgresDollarLiteral($span, forPdo: true) : $span;
+            $start = $at + strlen($span);
+        }
+        $tail = substr($sql, $start);
+        return $out . ($unescapeOperators ? str_replace('??', '?', $tail) : $tail);
+    }
+
+    /**
+     * PDO_PGSQL can skip the closing dollar tag after comment syntax or a
+     * nested tag, losing every subsequent bind. Keep the bytes in an escape
+     * string in those cases. PDO also deprecates ?? inside a dollar literal.
+     * Handle that spelling at the driver boundary to keep the compiled SQL
+     * and its cache key unchanged. Only rewrite complete lexer tokens.
+     * @internal
+     */
+    public static function postgresDollarLiteral(string $span, bool $forPdo = false): string
+    {
+        $end = strpos($span, '$', 1);
+        if ($end === false) {
+            return $span;
+        }
+        $size = $end + 1;
+        if (strlen($span) < 2 * $size || !str_ends_with($span, substr($span, 0, $size))) {
+            return $span;
+        }
+        $body = substr($span, $size, -$size);
+        if (!str_contains($body, '--') && !str_contains($body, '/*')
+            && !str_contains($body, '$') && (!$forPdo || !str_contains($body, '??'))) {
+            return $span;
+        }
+        return "E'" . strtr($body, ["\\" => "\\\\", "'" => "''"]) . "'";
+    }
+
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     private static function plainCode(string $sql, string $dialect): bool
     {
@@ -129,7 +191,12 @@ final class SqlFragments
         $pos = 0;
         foreach (SqlLexer::scan($sql, SqlScan::Spans, $dialect) as $offset => $span) {
             if ($pos < $offset) {
-                $out .= $transform(substr($sql, $pos, $offset - $pos));
+                $code = substr($sql, $pos, $offset - $pos);
+                // Replacing the newline between two parts of one literal changes its syntax.
+                $continuation = ($dialect === 'standard' || $dialect === 'portable')
+                    && $span[0] === "'" && $pos > 0 && $sql[$pos - 1] === "'"
+                    && SqlLexicalRules::continuedQuote($sql, $pos) === $offset;
+                $out .= $continuation ? $code : $transform($code);
             }
             $out .= $span;
             $pos = $offset + strlen($span);
@@ -214,7 +281,7 @@ final class SqlFragments
             $pattern = '/^' . preg_quote($token, '/') . $boundary . '/i';
             if (preg_match($pattern, $sql) === 1) {
                 $rest = substr($sql, strlen($token));
-                if (str_ends_with($token, ':') && SqlLexer::parameterAtJoin($token, $rest) !== null) {
+                if (str_ends_with($token, ':') && SqlLexer::parameterAtJoin($token, $rest, $dialect) !== null) {
                     throw new \InvalidArgumentException('prefixOverrides cannot remove the colon of a SQL parameter');
                 }
                 $sql = ltrim($rest);

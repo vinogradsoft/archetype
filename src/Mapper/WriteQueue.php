@@ -3,14 +3,29 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
-/** @internal The live queue is replaced for a flush. Callbacks enqueue into the next batch. */
+/**
+ * @internal The live queue is replaced for a flush. Callbacks enqueue into the next batch.
+ * @phpstan-import-type Replay from WriteCollections
+ */
 final class WriteQueue
 {
     public PendingChanges $pending;
+    /** @var Replay|null Weak keys follow the original operation even across a shallow queue restore. */
+    private ?\WeakMap $replay = null;
 
     public function __construct(public readonly MapperRegistry $registry)
     {
         $this->pending = new PendingChanges();
+    }
+
+    public static function captureContext(WriteGraphMapper $mapper): ?WriteContext
+    {
+        return $mapper instanceof ContextualWriteGraphMapper ? new WriteContext($mapper->sessionContext()) : null;
+    }
+
+    public function collections(): WriteCollections
+    {
+        return new WriteCollections($this->replay ??= new \WeakMap());
     }
 
     public function take(): PendingChanges
@@ -42,7 +57,7 @@ final class WriteQueue
             }
         }
 
-        $this->pending->queueUpdate($entity, $key, $fields);
+        $this->pending->queueUpdate($entity, $key, self::captureContext($mapper), $fields);
         if ($automatic && $diff !== null) {
             $this->pending->detected[$key] = $diff;
         }
@@ -61,14 +76,15 @@ final class WriteQueue
         string $key,
         ?string $id,
         bool $deleted,
+        ?WriteContext $write,
     ): void
     {
         if ($deleted) {
-            $pending->queueRemoval($entity, $key, $id);
+            $pending->queueRemoval($entity, $key, $id, $write);
         } elseif ($id === null) {
-            $pending->queueInsert($entity, $key);
+            $pending->queueInsert($entity, $key, $write);
         } else {
-            $pending->queueUpdate($entity, $key);
+            $pending->queueUpdate($entity, $key, $write);
         }
     }
 

@@ -9,7 +9,7 @@ final class RedisConcurrentRegion extends RedisRegion implements ConcurrentRegio
         \Redis $redis,
         string $name,
         string $kind,
-        string $namespace = 'archetype:l2',
+        string $namespace,
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
         private readonly int $lockRetryDelayUs = 1000

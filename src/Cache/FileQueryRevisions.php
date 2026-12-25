@@ -25,7 +25,7 @@ final readonly class FileQueryRevisions implements QueryRevisions
         if (!LocalPath::isAbsolute($directory) || !LocalPath::isAbsolute($this->directory)) {
             throw new \InvalidArgumentException('Expected an absolute local path for queryRevisionDirectory.');
         }
-        $this->prefix = serialize(RegionKeySpace::requireName($namespace));
+        $this->prefix = serialize(RegionKeySpace::requireNamespace($namespace));
     }
 
     #[\Override]
@@ -172,10 +172,17 @@ final readonly class FileQueryRevisions implements QueryRevisions
         $entry = @lstat($path);
         if ($stat === false || $entry === false
             || ($stat['mode'] & 0170000) !== 0100000 || ($entry['mode'] & 0170000) !== 0100000
-            || $stat['nlink'] !== 1 || $entry['nlink'] !== 1 || $stat['uid'] !== $directory['uid']
+            || $stat['nlink'] !== 1 || $entry['nlink'] !== 1
+            || $stat['uid'] !== $directory['uid'] || $entry['uid'] !== $directory['uid']
             || $stat['dev'] !== $entry['dev'] || $stat['ino'] !== $entry['ino']) {
             fclose($file);
             throw new \RuntimeException('Expected a private regular query revision file.');
+        }
+        // a+ may have created the file. Use the actual permissions in both
+        // views without changing the process umask or repairing files in place.
+        if ((($stat['mode'] | $entry['mode']) & 0022) !== 0) {
+            fclose($file);
+            throw new \RuntimeException('Query revision file allows group or other writes. Check permissions and the service umask.');
         }
         return $file;
     }

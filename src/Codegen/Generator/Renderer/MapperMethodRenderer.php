@@ -62,6 +62,9 @@ final readonly class MapperMethodRenderer
             if (isset($this->context->mapping->writes->graphKeys[$statement->id])) {
                 $extra .= ", array {$scope->local('__expectedKeys')} = []";
             }
+            if ($statement->confirmGraphRow) {
+                $extra .= ", bool {$scope->local('__confirmRow')} = false";
+            }
             $inner = <<<PHP
 
 
@@ -180,6 +183,11 @@ PHP;
             $writer->line("    {$call}");
             $writer->line('} finally {');
             $writer->line("    \$this->context->checkUpdateScope({$type}, {$scope->local('__key')}, {$scope->local('__writeScope')});");
+            $writer->line('}');
+        }
+        if ($statement->confirmGraphRow) {
+            $writer->line("if ({$scope->local('__confirmRow')} && {$result}['rowCount'] !== 1) {");
+            $writer->line("    throw new \\RuntimeException('Expected one row for {$statement->id}.');");
             $writer->line('}');
         }
         if ($statement->checkRowCount && $after !== []) {

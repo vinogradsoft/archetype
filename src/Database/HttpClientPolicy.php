@@ -55,6 +55,7 @@ final class HttpClientPolicy
             return 'base_uri must be absolute https URI in production';
         }
 
+        HttpClientFactory::responseLimit($httpCfg);
         HttpHeaders::normalize($httpCfg['headers'] ?? []);
 
         if (HttpSecurityValidator::flag($httpCfg['allow_private_network'] ?? null, 'allow_private_network')) {

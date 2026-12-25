@@ -814,6 +814,36 @@ XML;
         $this->assertConsumed($draft);
     }
 
+    /** @dataProvider embeddedReferences */
+    public function testPolicyCollisionAfterPrefixExpansionIdentifiesTheReference(string $kind): void
+    {
+        $field = $kind === 'resultMap' ? 'result' : 'field';
+        $xml = <<<XML
+            <mapper namespace="App\Docs" auditCreatedByColumn="docs.created_by" auditActorParam="actor">
+              <embeddableMap id="Stamp" type="App\Stamp"><result property="user" column="By"/></embeddableMap>
+              <{$kind} id="Doc" type="App\Doc">
+                <{$field} property="creator" column="created_by"/>
+                <embeddable property="stamp" map="Stamp" columnPrefix="CREATED_"/>
+              </{$kind}>
+            </mapper>
+            XML;
+        $compiler = new MappingCompiler();
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail('A prefix created a second policy property.');
+            } catch (MappingException $error) {
+                self::assertSame($kind, $error->definitionKind);
+                self::assertSame('Doc', $error->definitionId);
+                self::assertSame('stamp', $error->definitionProperty);
+                self::assertSame(5, $error->xmlLine);
+                self::assertStringContainsString('created_by', $error->description);
+                self::assertStringContainsString('stamp.user', $error->description);
+            }
+        }
+    }
+
     public static function invalidEmbeddedInputs(): iterable
     {
         yield 'root' => ['typo', 'amount', 'writeMap', 'Changes', 9];

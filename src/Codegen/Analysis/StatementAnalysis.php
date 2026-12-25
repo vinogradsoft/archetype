@@ -15,7 +15,7 @@ final readonly class StatementAnalysis
      * @param array<string, list<string>> $predicates Values constraining a column on every execution path.
      * @param list<string> $parameters
      * @param array<string,string|false> $assignmentGuards Conditional column to its fields.* key,
-     *        or false when a different SQL branch controls the assignment.
+     *        or false when no single mask key controls the assignment.
      */
     public function __construct(
         public ?array $assignments,

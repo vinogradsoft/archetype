@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\PrimaryKeyLookup;
-use Archetype\Codegen\Analysis\StatementAnalyzer;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\StatementIr;
@@ -16,15 +15,11 @@ use Archetype\Codegen\Linking\LinkedMapping;
  */
 final readonly class CollectionKeyResolver
 {
-    private StatementAnalyzer $analyzer;
-
     /** @param array<string, ParameterBindingPlan> $bindings */
     public function __construct(
         private LinkedMapping $linked,
         private array $bindings,
-    ) {
-        $this->analyzer = new StatementAnalyzer($linked->dialect?->lexerMode() ?? 'portable');
-    }
+    ) {}
 
     /**
      * @param array<string, string> $paramColumns
@@ -41,7 +36,7 @@ final readonly class CollectionKeyResolver
             array_push($columns, ...$this->candidates($statement, $map, $column, $properties[$name] ?? null));
         }
         // Unknown assignments cannot justify skipping an old-key check.
-        return $this->analyzer->analyze($statement)->writesAny($columns) !== false;
+        return $this->linked->analyzer->analyze($statement)->writesAny($columns) !== false;
     }
 
     /**
@@ -66,9 +61,9 @@ final readonly class CollectionKeyResolver
             if ($statement->kind !== StatementIr::KIND_UPDATE) {
                 continue;
             }
-            $facts = $this->analyzer->analyze($statement);
+            $facts = $this->linked->analyzer->analyze($statement);
             $write = $this->linked->writeFor($statement->id, $map)->properties ?? [];
-            $masked = in_array('fields', $statement->getParamOrder(), true);
+            $masked = $statement->hasFieldMask();
             foreach ($order as $name) {
                 $column = $columns[$name];
                 $property = $properties[$name] ?? $write[$column] ?? null;
@@ -137,7 +132,7 @@ final readonly class CollectionKeyResolver
             return;
         }
 
-        $assignments = $this->analyzer->analyze($statement)->assignments;
+        $assignments = $this->linked->analyzer->analyze($statement)->assignments;
         foreach ($current->paramSources as $source) {
             $name = $source['paramName'];
             $property = $properties[$name] ?? null;
@@ -165,7 +160,7 @@ final readonly class CollectionKeyResolver
         string $relationId,
         StatementKeyPlan $identity,
     ): void {
-        $facts = $this->analyzer->analyze($statement);
+        $facts = $this->linked->analyzer->analyze($statement);
         $write = $this->linked->writeFor($statement->id, $map);
         $lookup = $this->linked->lookups[$map->getId()] ?? null;
         $ids = $map->getIdProperties();
@@ -220,7 +215,7 @@ final readonly class CollectionKeyResolver
             if ($statement->client !== $lookup->client || $statement->tenantColumn !== null) {
                 return false;
             }
-            $matched = $matched || $this->analyzer->analyze($statement)->table === $lookup->table;
+            $matched = $matched || $this->linked->analyzer->analyze($statement)->table === $lookup->table;
         }
         return $matched;
     }
@@ -246,7 +241,7 @@ final readonly class CollectionKeyResolver
             if ($field !== null) {
                 $physical[$field] = true;
             }
-            $analysis = $this->analyzer->analyze($statement);
+            $analysis = $this->linked->analyzer->analyze($statement);
             foreach ($this->candidates($statement, $map, $column, $property) as $candidate) {
                 if (isset($analysis->assignments[strtoupper($candidate)])) {
                     if ($analysis->table !== $lookup->table) {
@@ -277,7 +272,7 @@ final readonly class CollectionKeyResolver
         ?string $property,
         bool $composite,
     ): ?ParameterBinding {
-        $analysis = $this->analyzer->analyze($statement);
+        $analysis = $this->linked->analyzer->analyze($statement);
         if ($analysis->predicates === []) {
             return null;
         }

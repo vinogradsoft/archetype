@@ -115,6 +115,17 @@ final class StatementIr
         return $type === 'int' || $type === 'string';
     }
 
+    public function hasWriteContext(): bool
+    {
+        return $this->write !== null && ($this->tenantParam !== null || $this->write->auditActorParam !== null);
+    }
+
+    public function hasFieldMask(): bool
+    {
+        return $this->kind === self::KIND_UPDATE && $this->tenantParam !== 'fields' && $this->write?->auditActorParam !== 'fields'
+            && in_array('fields', $this->getParamOrder(), true);
+    }
+
     /** @return list<string> The declared order wins over SQL encounter order. */
     public function getParamOrder(): array
     {

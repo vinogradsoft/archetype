@@ -43,6 +43,8 @@ final class CodegenTextSubstitutionIntegrationTest extends TestCase
         self::assertSame([['username' => 1]], $access->suffix(left: 'us', right: 'er', apply: true));
         foreach ([
             fn() => $access->alias(left: 'O', right: 'R'),
+            fn() => $access->alias(left: 'Ov', right: 'eR'),
+            fn() => $access->listAlias(['wi', 'ND', 'ow']),
             fn() => $access->alias(left: 'N', right: 'ULL'),
             fn() => $access->suffix(left: 'us', right: 'er', apply: false),
             fn() => $access->alias(left: 'curr', right: 'ent_role'),
@@ -111,7 +113,7 @@ XML), dialect: $dialect);
         });
         self::assertSame([['name' => 'Ada']], $access->byName(id: 1, sort: 'users.name DESC, id'));
         self::assertSame([['SELECT name FROM users WHERE id = :id ORDER BY users.name DESC, id', ['id' => 1]]], $log);
-        foreach (['length(name)', ['name', 'lower(name)'], 'CASE', 'name DESC, id AS k', 'USER', 'CURRENT_ROLE', []] as $sort) {
+        foreach (['length(name)', ['name', 'lower(name)'], 'CASE', 'name DESC, id AS k', 'USER', 'CURRENT_ROLE', 'oVER', ['id', 'users.window ASC'], []] as $sort) {
             try {
                 $access->byName(id: 1, sort: $sort);
             } catch (\RuntimeException $error) {

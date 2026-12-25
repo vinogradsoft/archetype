@@ -13,6 +13,8 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlScan;
 
 /**
  * @internal Compile-time analysis only. Never execute these fragments.
@@ -24,7 +26,7 @@ final class SqlAlternatives extends SqlVisitor
     private const int LIMIT = 32;
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */
-    private function __construct(private readonly string $mode) {}
+    private function __construct(private readonly string $mode, private readonly bool $targetsOnly = false) {}
 
     /**
      * @param 'portable'|'standard'|'mysql'|'sqlite' $mode
@@ -34,6 +36,18 @@ final class SqlAlternatives extends SqlVisitor
     public static function expand(array $nodes, string $mode = 'portable'): ?array
     {
         return (new self($mode))->combinations($nodes);
+    }
+
+    /**
+     * Only for proving assignment targets. Omit unbounded conditions inside WHERE
+     * if they cannot start another statement. Never use these variants for key bindings.
+     * @param SqlNode[] $nodes
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $mode
+     * @return list<string>|null
+     */
+    public static function afterSet(array $nodes, string $mode): ?array
+    {
+        return (new self($mode, targetsOnly: true))->combinations($nodes);
     }
 
     /**
@@ -97,7 +111,57 @@ final class SqlAlternatives extends SqlVisitor
     protected function clause(SqlSetNode|SqlWhereNode|SqlTrimNode $node): ?array
     {
         $body = $this->combinations($node->getChildren());
+        if ($body === null && $this->targetsOnly && $node instanceof SqlWhereNode) {
+            $fixed = $this->fixedPredicate($node);
+            $body = $fixed === null ? null : [$fixed];
+        }
         return $body === null ? null : array_map(fn(string $text): string => self::wrap($node, $text, $this->mode), $body);
+    }
+
+    /**
+     * Only a mandatory predicate can separate SET from the rest of the statement.
+     * Its final literal can contain the terminator, which SqlDml checks with the tail.
+     * No variable part of a large predicate or loop may start another statement.
+     */
+    private function fixedPredicate(SqlWhereNode $where): ?string
+    {
+        $nodes = $where->getChildren();
+        $fixed = '';
+        foreach ($nodes as $i => $node) {
+            if ($node instanceof SqlTextNode) {
+                $fixed .= $node->getSql();
+                if ($i === array_key_last($nodes)) {
+                    return $node->getTextParams() === [] ? $fixed : null;
+                }
+            }
+            if (!$this->staysInStatement($node)) {
+                return null;
+            }
+        }
+        return $fixed;
+    }
+
+    private function staysInStatement(SqlNode $root): bool
+    {
+        foreach (SqlTree::nodes([$root]) as $node) {
+            $fragments = match (true) {
+                $node instanceof SqlTextNode => $this->text($node),
+                $node instanceof SqlForeachNode => [$node->getOpen(), $node->getSeparator(), $node->getClose()],
+                $node instanceof SqlTrimNode => [$node->getPrefix(), $node->getSuffix()],
+                default => [],
+            };
+            if ($fragments === null) {
+                return false;
+            }
+            foreach ($fragments as $sql) {
+                foreach (SqlLexer::scan($sql ?? '', SqlScan::Dml, $this->mode) as $token) {
+                    if ($token === ';' || $token === SqlLexer::AMBIGUOUS) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */

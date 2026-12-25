@@ -28,7 +28,7 @@ final readonly class GenerationPlan
      */
     public static function prepare(OutputDirectory $directory, array $files, bool $preview = false): self
     {
-        if (!$directory->managed && OutputDirectory::exists($directory->manifest)) {
+        if (!$directory->managed && PublicationPaths::exists($directory->manifest)) {
             throw new OutputException("Use --managed with the complete set of inputs for {$directory->root}");
         }
         $directory->checkDestinations($files);
@@ -42,7 +42,7 @@ final readonly class GenerationPlan
             $path = $directory->path($relative);
             $paths[] = $path;
             $old = $previous[$relative] ?? null;
-            if ($old === null && OutputDirectory::exists($path)) {
+            if ($old === null && PublicationPaths::exists($path)) {
                 throw new OutputException("Unexpected managed path: {$path}");
             }
             $hash = $hashes[$relative] = hash('sha256', $contents);
@@ -76,14 +76,17 @@ final readonly class GenerationPlan
         foreach ($files as $relative => $contents) {
             $path = $directory->path($relative);
             $paths[] = $path;
-            if (OutputDirectory::exists($path)) {
-                OutputDirectory::checkFile($path);
+            if (PublicationPaths::exists($path)) {
+                $directory->paths->file($path);
+                if (!is_readable($path)) {
+                    throw new OutputException("Cannot read output file: {$path}", io: true);
+                }
                 // A plain preview only lists paths. For writes, compare at most one generated file's
                 // size plus a byte, so an unrelated large file cannot exhaust the compiler's memory.
                 if ($preview || LocalPath::read($path, strlen($contents) + 1) === $contents) {
                     continue;
                 }
-                $backups[$path] = OutputDirectory::hash($path);
+                $backups[$path] = $directory->paths->hash($path);
             }
             if (!$preview) {
                 $writes[$path] = $contents;

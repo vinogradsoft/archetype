@@ -20,7 +20,7 @@ final class XmlMergeToolTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->dir = sys_get_temp_dir() . '/archetype-xml-merge-tool-' . bin2hex(random_bytes(6));
+        $this->dir = realpath(sys_get_temp_dir()) . DIRECTORY_SEPARATOR . 'archetype-xml-merge-tool-' . bin2hex(random_bytes(6));
         $this->input = $this->dir . '/in';
         $this->out = $this->dir . '/out';
         $this->report = $this->out . '/report.json';
@@ -89,11 +89,11 @@ final class XmlMergeToolTest extends TestCase
         self::assertSame('conflict', $report['status']);
         self::assertNotEmpty($report['conflicts']);
         self::assertSame([], $report['merged']['writtenFiles']);
-        $before[$this->report] = file_get_contents($this->report);
+        $before[realpath($this->report)] = file_get_contents($this->report);
         self::assertSame($before, $this->snapshot());
 
         $next = $this->tool->execute(new XmlMergeOptions([self::FIXTURES . '/ok'], $this->out, $this->report, strict: true));
-        self::assertSame($next->writtenFiles, glob($this->out . '/*.xml'));
+        self::assertSame($next->writtenFiles, array_map(realpath(...), glob($this->out . '/*.xml')));
         self::assertFileDoesNotExist($previous->writtenFiles[0]);
         self::assertSame('ok', json_decode(file_get_contents($this->report), true)['status']);
     }
@@ -226,6 +226,44 @@ final class XmlMergeToolTest extends TestCase
         $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $path . '/old-0'), $path);
     }
 
+    /** @group security */
+    public function testExportAndReportLeaveServicePathsOfBothPublishersAlone(): void
+    {
+        foreach (['.archetype-codegen.tmp', '.archetype-xml-merge.tmp'] as $stage) {
+            $dir = $this->out . '/' . $stage;
+            mkdir($dir, 0700, true);
+            file_put_contents($dir . '/old-0', 'keep');
+            $this->assertRejected(new XmlMergeOptions([$this->input], $dir . '/product'), $stage);
+            $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $dir . '/old-0'), $stage);
+            self::assertDirectoryDoesNotExist($dir . '/product');
+        }
+        foreach (['.archetype-codegen.json', '.archetype-report-' . hash('sha256', 'report.json')] as $name) {
+            $path = $this->out . '/' . $name;
+            file_put_contents($path, 'keep');
+            $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $path), $name);
+        }
+    }
+
+    /** @group security */
+    public function testReportOnlyRejectsMultipleNamesForTheSameFile(): void
+    {
+        $original = $this->dir . '/prior.json';
+        file_put_contents($original, 'prior');
+        $path = $this->dir . '/link.json';
+        self::assertTrue(link($original, $path));
+        $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $path), 'link.json');
+    }
+
+    /** @group security */
+    public function testReportOnlyRejectsSymlinks(): void
+    {
+        $original = $this->dir . '/prior.json';
+        file_put_contents($original, 'prior');
+        $path = $this->dir . '/symlink.json';
+        self::assertTrue(symlink($original, $path));
+        $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $path), $path);
+    }
+
     public function testBusyExportDoesNotTouchAnUnfinishedBuild(): void
     {
         $this->export();
@@ -250,6 +288,16 @@ final class XmlMergeToolTest extends TestCase
         symlink($this->input, $this->dir . '/alias');
         $this->assertRejected(new XmlMergeOptions([$this->input], 'alias/generated'), $this->input);
         $this->assertRejected(new XmlMergeOptions([$this->input], $this->input), $this->input);
+    }
+
+    /** @group security */
+    public function testRejectOverlappingExportBeforeCreatingEitherDestination(): void
+    {
+        $nested = $this->input . '/missing/export';
+        $report = $this->dir . '/reports/result.json';
+        $this->assertRejected(new XmlMergeOptions([$this->input], $nested, $report), $this->input);
+        self::assertDirectoryDoesNotExist(dirname($nested));
+        self::assertDirectoryDoesNotExist(dirname($report));
     }
 
     /** @group security */

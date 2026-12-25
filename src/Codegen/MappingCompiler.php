@@ -143,7 +143,7 @@ final class MappingCompiler
             }
         }
         $updates = new SingleRowUpdatePlanner($linked, $parameters, $queries);
-        $operations = (new WriteOperationPlanner($mutations, $updates))->plan($linked, $collections);
+        $operations = (new WriteOperationPlanner($mutations, $updates, $queries))->plan($linked, $collections);
         $singleRows = [];
         foreach ($operations as $operation) {
             $update = $operation->update;

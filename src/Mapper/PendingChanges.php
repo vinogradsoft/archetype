@@ -6,15 +6,17 @@ namespace Archetype\Mapper;
 /** @internal A shallow clone preserves the write queue without copying entities. */
 final class PendingChanges
 {
+    /** @var array<string, WriteContext> Indexed by the same identity key as the operation. */
+    public array $contexts = [];
     /** @var array<string, object> */
     public array $dirtyObjects = [];
     /** @var array<string, object> */
     public array $newObjects = [];
     /** @var array<string, object> */
     public array $removedObjects = [];
-    /** @var list<array{object, string, list<object>, list<?string>}> */
+    /** @var list<array{object, string, list<object>, list<?string>, ?WriteContext}> */
     public array $orphanRemovals = [];
-    /** @var list<array{object, string, ?string}> */
+    /** @var list<array{object, string, ?string, ?WriteContext}> */
     public array $orphanRemovalsByOwner = [];
     /** @var array<string, array<string, bool>> */
     public array $dirtyFields = [];
@@ -22,6 +24,11 @@ final class PendingChanges
     public array $dirtyFieldsExplicit = [];
     /** @var array<string, array<string, bool>> Changed keys for updates scheduled by automatic change detection. */
     public array $detected = [];
+
+    public function mayCoverDetectedUpdates(): bool
+    {
+        return $this->detected !== [] && count($this->newObjects) + count($this->dirtyObjects) > 1;
+    }
 
     public function count(): int
     {
@@ -40,7 +47,8 @@ final class PendingChanges
     /** References must still point to the exact objects selected for this attempt. */
     public function sameBatch(self $other): bool
     {
-        return $this->newObjects === $other->newObjects
+        return $this->contexts === $other->contexts
+            && $this->newObjects === $other->newObjects
             && $this->dirtyObjects === $other->dirtyObjects
             && $this->removedObjects === $other->removedObjects
             && $this->orphanRemovals === $other->orphanRemovals
@@ -57,17 +65,25 @@ final class PendingChanges
         }
     }
 
-    public function queueInsert(object $entity, string $key): void
+    public function queueInsert(object $entity, string $key, ?WriteContext $write): void
     {
         if ($this->scheduled($key) !== null) {
             throw new \RuntimeException('A write is already scheduled for ' . $entity::class);
         }
         $this->newObjects[$key] = $entity;
+        if ($write !== null) {
+            $this->contexts[$key] = $write;
+        }
     }
 
     /** @param array<string, bool>|null $fields */
-    public function queueUpdate(object $entity, string $key, ?array $fields = null, bool $explicit = false): void
-    {
+    public function queueUpdate(
+        object $entity,
+        string $key,
+        ?WriteContext $write,
+        ?array $fields = null,
+        bool $explicit = false,
+    ): void {
         self::assertSameInstance($this->scheduled($key), $entity);
         if (isset($this->removedObjects[$key])) {
             throw new \RuntimeException('Cannot update an entity scheduled for removal.');
@@ -86,6 +102,10 @@ final class PendingChanges
                 return;
             }
         }
+        // Combining masks still produces one SQL operation with the original actor.
+        if ($write !== null) {
+            $this->contexts[$key] ??= $write;
+        }
         $this->dirtyObjects[$key] = $entity;
         if ($fields !== null) {
             $this->dirtyFields[$key] = ($this->dirtyFields[$key] ?? []) + $fields;
@@ -95,11 +115,11 @@ final class PendingChanges
         }
     }
 
-    public function queueRemoval(object $entity, string $key, ?string $id): void
+    public function queueRemoval(object $entity, string $key, ?string $id, ?WriteContext $write): void
     {
         self::assertSameInstance($this->scheduled($key), $entity);
         if (isset($this->newObjects[$key])) {
-            unset($this->newObjects[$key]);
+            unset($this->newObjects[$key], $this->contexts[$key]);
             return;
         }
 
@@ -107,6 +127,9 @@ final class PendingChanges
             throw new \RuntimeException('Cannot remove ' . $entity::class . ' without an ID.');
         }
         unset($this->dirtyObjects[$key], $this->dirtyFields[$key], $this->dirtyFieldsExplicit[$key], $this->detected[$key]);
+        if ($write !== null && !isset($this->removedObjects[$key])) {
+            $this->contexts[$key] = $write;
+        }
         $this->removedObjects[$key] = $entity;
     }
 }

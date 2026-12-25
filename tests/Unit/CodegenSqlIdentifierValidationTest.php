@@ -9,6 +9,44 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlIdentifierValidationTest extends TestCase
 {
+    public static function windowColumns(): iterable
+    {
+        foreach (['Over', 'u.WINDOW'] as $column) {
+            foreach ([
+                '<criteria id="Filter" resultMap="Row"><field name="id" column="%s" ops="eq"/></criteria>',
+                '<criteria id="Filter" resultMap="Row"><sort name="id" column="%s"/></criteria>',
+                '<projection id="Fields"><field name="id" column="%s"/></projection>',
+                '<projection id="Totals"><sum name="id" column="%s"/></projection>',
+                '<pagination id="Page" mode="keyset"><field name="id" column="%s"/></pagination>',
+            ] as $part) {
+                yield [sprintf($part, $column), $column];
+            }
+        }
+    }
+
+    /** @dataProvider windowColumns */
+    public function testQueryModelsCheckColumnNames(string $part, string $column): void
+    {
+        $xml = '<mapper namespace="App\Names"><resultMap id="Row" type="stdClass">'
+            . '<id property="id" column="id"/></resultMap>' . $part . '</mapper>';
+        $compiler = new MappingCompiler();
+        $compiler->validateXml(str_replace($column, 'u.user', $xml));
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("Invalid column '{$column}'");
+        $compiler->validateXml($xml);
+    }
+
+    public function testProjectionFieldIsAQuotedLabelAndAPathIsNotAColumn(): void
+    {
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="App\Labels">
+              <projection id="Fields"><field name="over" column="u.user"/></projection>
+              <select id="read" resultType="array">SELECT id FROM users WHERE id = #{scope.union}</select>
+            </mapper>
+            XML);
+        self::assertStringContainsString('id = :', $compiled->statement('read')->sql->primary->sql);
+    }
+
     public function testCriteriaRejectsUnsafeColumn(): void
     {
         $xml = <<<'XML'

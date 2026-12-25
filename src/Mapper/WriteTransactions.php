@@ -178,6 +178,7 @@ final class WriteTransactions
                 // Rollback hooks can change IDs even when the scheduled instances are unchanged.
                 $flush->resetMappers();
                 $flush->validateScheduledIdentities(false);
+                $flush->validateWriteContexts();
                 $delay = $retry->delayMs($attempt);
                 if ($delay > 0) {
                     usleep($delay * 1000);

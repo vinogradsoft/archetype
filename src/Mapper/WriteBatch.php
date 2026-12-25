@@ -18,6 +18,8 @@ final readonly class WriteBatch
     private array $ids;
     /** @var array<string, WriteGraphMapper> */
     private array $mappers;
+    /** @var array<string, WriteContext> */
+    private array $contexts;
     public int $count;
 
     /** @param iterable<object> $entities */
@@ -27,7 +29,7 @@ final readonly class WriteBatch
         private bool $deleted,
     ) {
         $identity = $this->queue->registry->getIdentityMap();
-        $items = $ids = $mappers = [];
+        $items = $ids = $mappers = $contexts = [];
         foreach (WriteQueue::objects($entities, $deleted ? 'removeAll' : 'persistAll') as $entity) {
             $mapper = $mappers[$entity::class] ??= $this->queue->registry->getWriteMapper($entity::class);
             $id = IdentityKey::encode($mapper->extractId($entity));
@@ -39,9 +41,14 @@ final readonly class WriteBatch
             if (($identity->getAll()[$key] ?? null) !== $entity) {
                 $identity->managedForWrite($mapper->identityType($entity), $id, $entity);
             }
+            $write = WriteQueue::captureContext($mapper);
+            if ($write !== null) {
+                $contexts[$key] = $write;
+            }
             $items[$key] = $entity;
             $ids[$key] = $id;
         }
+        $this->contexts = $contexts;
         $this->items = $items;
         $this->ids = $ids;
         $this->mappers = $mappers;
@@ -52,7 +59,7 @@ final readonly class WriteBatch
         }
     }
 
-    /** @param callable():void $flush */
+    /** @param callable(?WriteCollections):void $flush */
     public function schedule(int $flushEvery, callable $flush): void
     {
         $deleted = $this->deleted;
@@ -64,28 +71,38 @@ final readonly class WriteBatch
         $incoming = $this->queue->pending->count();
         $capacity = $flushEvery - $incoming;
         $later = [];
+        // Later chunks must consume the same inputs we validate before the first chunk.
+        $collections = null;
         foreach ($this->items as $key => $entity) {
             $id = $ids[$key];
             if ($id === null && !$deleted) {
                 WriteQueue::requireInsertPolicy($mappers[$entity::class], $entity);
             }
+            $write = $this->contexts[$key] ?? null;
             if ($capacity > 0 || ($incoming > 0 && $this->queue->pending->scheduled($key) !== null) || ($deleted && $id === null)) {
-                WriteQueue::scheduleWrite($first, $entity, $key, $id, $deleted);
+                WriteQueue::scheduleWrite($first, $entity, $key, $id, $deleted, $write);
                 --$capacity;
             } else {
+                $mapper = $mappers[$entity::class];
+                if ($mapper instanceof ContextualWriteGraphMapper) {
+                    $mapper->validateWriteContext(
+                        $this->contexts[$key], $entity, $deleted ? 'delete' : ($id === null ? 'insert' : 'update'),
+                        $collections ??= $this->queue->collections(),
+                    );
+                }
                 $later[$key] = $entity;
             }
         }
         $this->queue->pending = $first;
         foreach ($later as $key => $entity) {
             if ($this->queue->pending->count() >= $flushEvery) {
-                $flush();
+                $flush($collections);
             }
             $id = WriteQueue::checkedId($mappers[$entity::class], $entity, $key);
-            WriteQueue::scheduleWrite($this->queue->pending, $entity, $key, $id, $deleted);
+            WriteQueue::scheduleWrite($this->queue->pending, $entity, $key, $id, $deleted, $this->contexts[$key] ?? null);
         }
         if ($this->queue->pending->count() > 0) {
-            $flush();
+            $flush($collections);
         }
     }
 

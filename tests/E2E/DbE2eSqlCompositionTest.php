@@ -11,6 +11,7 @@ use Archetype\Database\MySqlPdoAccess;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PgSqlPdoAccess;
 use Archetype\Diagnostics\SchemaDiagnostics;
+use Archetype\Mapper\SessionContext;
 use Archetype\Policy\PolicyScopeProvider;
 use Archetype\Policy\SqlPolicyScope;
 use Archetype\Query\Query;
@@ -29,6 +30,38 @@ final class DbE2eSqlCompositionTest extends TestCase
             yield "{$driver} auto" => [$driver, false];
             yield "{$driver} fixed" => [$driver, true];
         }
+    }
+
+    /** @dataProvider engines */
+    public function testWindowOrderAndOuterPageRespectTheSamePolicies(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE metrics (id INT, tenant_id INT, enabled INT, deleted_at INT)');
+        $db->insert('INSERT INTO metrics VALUES (1, 2, 1, NULL), (2, 1, 1, NULL), (3, 1, 1, NULL),'
+            . ' (4, 1, 0, NULL), (5, 1, 1, 7)');
+        $name = 'WindowOrders' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $source = $driver === 'MYSQL' ? 'metrics AS `over`' : '(SELECT * FROM metrics) over';
+        $head = "SELECT id, ROW_NUMBER() OVER w AS seq FROM $source";
+        $tail = ' WINDOW w AS (ORDER BY id) ORDER BY id DESC LIMIT 1';
+        $access = $this->access($db, $fixed ? $db->providerCapabilities()->dialect : null, <<<XML
+            <mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="org"
+                    globalFilter="enabled = #{enabled}" softDeleteColumn="deleted_at">
+              <select id="ordered" resultType="array">{$head}{$tail}</select>
+              <select id="dynamic" resultType="array">{$head}<if test="page">{$tail}</if></select>
+            </mapper>
+            XML);
+        $sql = $head . ' WHERE tenant_id = :org AND enabled = :enabled AND deleted_at IS NULL' . $tail;
+        $values = ['enabled' => 1, 'org' => 1];
+        $expected = $db->select($sql, $values);
+        self::assertSame([3], array_map('intval', array_column($expected, 'id')));
+        self::assertSame([2], array_map('intval', array_column($expected, 'seq')));
+        $calls = [];
+        $db->setLogger(static function ($kind, $query, $bind) use (&$calls): void {
+            $calls[] = [$query, $bind];
+        });
+        self::assertSame($expected, $access->ordered(...$values));
+        self::assertSame($expected, $access->dynamic(...($values + ['page' => true])));
+        self::assertSame([[$sql, $values], [$sql, $values]], $calls);
     }
 
     /** @dataProvider engines */
@@ -338,6 +371,354 @@ XML, dialect: SqlDialect::PgSql);
         $db->update('ALTER TABLE notes ADD COLUMN tenant_id INT');
         self::assertSame(['errors' => [], 'warnings' => []], SchemaDiagnostics::validate([$mapping], $clients, strict: true));
         self::assertSame([], $db->select('SELECT * FROM notes'));
+    }
+
+    public function testDollarIdentifiersKeepMySqlFamilyPredicatesGrouped(): void
+    {
+        $db = $this->client('MYSQL');
+        $dialect = $db->providerCapabilities()->dialect;
+        // Unlike MariaDB, MySQL 8.4 forbids a second dollar in a name starting with one.
+        $column = $dialect === SqlDialect::MariaDb ? '$metric$' : '$metric';
+        $db->update("CREATE TEMPORARY TABLE sensors (id INT, tenant_id INT, $column INT)");
+        $db->insert('INSERT INTO sensors VALUES (1, 1, 7), (2, 2, 7), (3, 1, 9)');
+        $expected = $db->select("SELECT id FROM sensors WHERE ($column = 7 OR $column = 9) AND tenant_id = 1 ORDER BY id");
+        self::assertSame([1, 3], array_map('intval', array_column($expected, 'id')));
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\SensorTARGET" tenantColumn="tenant_id" tenantParam="org" textSubstitution="raw">
+              <select id="byValue" resultType="array">
+                SELECT id FROM sensors WHERE COLUMN = #{a} OR COLUMN = #{b} ORDER BY id
+              </select>
+              <select id="optional" resultType="array">
+                SELECT id FROM sensors <where><if test="both">COLUMN = #{a} OR COLUMN = #{b}</if></where> ORDER BY id
+              </select>
+            </mapper>
+            XML;
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        foreach (['Fixed' => $dialect, 'Auto' => null] as $suffix => $target) {
+            // Auto templates cannot contain a direct SQLite $name parameter. Supply trusted SQL
+            // with the client's syntax when the mapper is shared between drivers.
+            $mapper = str_replace(['TARGET', 'COLUMN'], [$suffix, $target === null ? '${column}' : $column], $xml);
+            $access = $this->access($db, $target, $mapper);
+            $values = ['a' => 7, 'b' => 9, 'org' => 1];
+            $args = $values + ($target === null ? ['column' => $column] : []);
+            foreach (['byValue' => [], 'optional' => ['both' => true]] as $method => $options) {
+                self::assertSame($expected, $access->$method(...($args + $options)));
+                self::assertSame([
+                    "SELECT id FROM sensors WHERE ($column = :a OR $column = :b) AND tenant_id = :org ORDER BY id",
+                    $values,
+                ], end($calls));
+            }
+        }
+        $query = Query::select('id', $dialect)->from('sensors')
+            ->where("$column = ? OR $column = ?", [7, 9])->where('tenant_id = ?', [1])->orderBy('id');
+        self::assertSame($expected, $query->fetchAll($db));
+        self::assertCount(5, $calls);
+    }
+
+    public function testPostgresSlotLookalikesKeepBindingsAndMandatoryFilters(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE quotes (id INT, price$1 INT, tenant_id INT, enabled INT)');
+        $db->insert('INSERT INTO quotes VALUES (1, 12, 1, 1), (2, 13, 2, 1), (2, 14, 1, 0)');
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\PgNumbersTARGET" textSubstitution="raw"
+                    tenantColumn="tenant_id" tenantParam="org" globalFilter="enabled = 1">
+              <sql id="predicate"> FROM quotes WHERE id = #{a} OR id = #{b} ORDER BY id</sql>
+              <select id="literal" resultType="array">
+                SELECT price$1 AS n, '$10' AS label<include refid="predicate"/>
+              </select>
+              <select id="dynamic" resultType="array">
+                SELECT <foreach collection="parts">${item}</foreach> AS n, '$10' AS label<include refid="predicate"/>
+              </select>
+              <select id="expression" resultType="array">
+                SELECT ${expr} AS n, ${label} AS label<include refid="predicate"/>
+              </select>
+            </mapper>
+            XML;
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $tail = ' FROM quotes WHERE (id = :a OR id = :b) AND tenant_id = :org AND enabled = 1 ORDER BY id';
+        $bind = ['a' => 1, 'b' => 2, 'org' => 1];
+        $expr = new RawExpression('price$1 + :v::int + :v', [':v' => 3], SqlDialect::PgSql);
+        foreach (['Auto' => null, 'Fixed' => SqlDialect::PgSql] as $suffix => $target) {
+            $access = $this->access($db, $target, str_replace('TARGET', $suffix, $xml));
+            $rows = [['n' => 12, 'label' => '$10']];
+            self::assertSame($rows, $access->literal(...$bind));
+            self::assertSame($rows, $access->dynamic(...($bind + ['parts' => ['price', '$', '1']])));
+            $call = ['SELECT price$1 AS n, \'$10\' AS label' . $tail, $bind];
+            self::assertSame([$call, $call], array_slice($calls, -2));
+            $label = '$tag$cost $2$tag$';
+            self::assertSame([['n' => 18, 'label' => 'cost $2']], $access->expression(...($bind + compact('expr', 'label'))));
+            self::assertSame([
+                'SELECT price$1 + :__text_0_0_v::int + :__text_0_0_v AS n, ' . $label . ' AS label' . $tail,
+                $bind + ['__text_0_0_v' => 3],
+            ], end($calls));
+            foreach ([
+                fn() => $access->dynamic(...($bind + ['parts' => ['$', '', '1']])),
+                fn() => $access->expression(...($bind + ['expr' => '$2', 'label' => $label])),
+            ] as $invalid) {
+                try {
+                    $invalid();
+                } catch (\RuntimeException $error) {
+                    self::assertStringContainsString('parameter', $error->getMessage());
+                    continue;
+                }
+                self::fail('Expected rejection before execution');
+            }
+        }
+        self::assertCount(6, $calls);
+    }
+
+    public function testPostgresGroupedColumnNamesUseTheSurvivingPrefix(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE prices (id INT, price$10 INT, price$0 INT, price0 INT)');
+        $db->insert('INSERT INTO prices VALUES (1, 57, 8, 5), (2, 91, 9, 4)');
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\GroupedPricesTARGET" textSubstitution="raw">
+              <sql id="tail"> AS n FROM prices WHERE id = #{id}</sql>
+              <select id="loop" resultType="array">SELECT price<foreach collection="parts">${item}</foreach><include refid="tail"/></select>
+              <select id="opened" resultType="array">SELECT <foreach collection="parts" open="price">${item}</foreach><include refid="tail"/></select>
+              <select id="branch" resultType="array">SELECT price<if test="active">$<if test="wide">1</if></if>0<include refid="tail"/></select>
+              <select id="trimmed" resultType="array">SELECT ${name}<trim prefixOverrides=",">,<foreach collection="parts">${item}</foreach></trim><include refid="tail"/></select>
+            </mapper>
+            XML;
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $parts = ['$', '1', '0'];
+        $expected = [];
+        foreach (['Fixed' => SqlDialect::PgSql, 'Auto' => null] as $suffix => $target) {
+            $access = $this->access($db, $target, str_replace('TARGET', $suffix, $xml));
+            self::assertSame([['n' => 57]], $access->loop(parts: $parts, id: 1));
+            self::assertSame([['n' => 57]], $access->opened(parts: $parts, id: 1));
+            self::assertSame([['n' => 57]], $access->trimmed(name: 'price', parts: $parts, id: 1));
+            self::assertSame([['n' => 57]], $access->branch(active: true, wide: true, id: 1));
+            self::assertSame([['n' => 8]], $access->branch(active: true, wide: false, id: 1));
+            self::assertSame([['n' => 5]], $access->branch(active: false, wide: true, id: 1));
+            foreach (['$10', '$10', '$10', '$10', '$0', '0'] as $ending) {
+                $expected[] = ['SELECT price' . $ending . ' AS n FROM prices WHERE id = :id', ['id' => 1]];
+            }
+            try {
+                $access->trimmed(name: '', parts: $parts, id: 1);
+                self::fail('Missing diagnostic for an independent $10');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('parameter', $error->getMessage());
+            }
+            self::assertSame($expected, $calls);
+        }
+    }
+
+    public function testPostgresContinuedEscapeStringsKeepTheirLineBreakAndFollowingBinding(): void
+    {
+        $db = $this->client('PG');
+        $literal = <<<'SQL'
+            E'cost '
+            '\'$10\''
+            SQL;
+        $tail = ' AS label, n FROM (VALUES (7), (9)) t(n) WHERE n = ';
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\ContinuedTARGET" textSubstitution="raw">
+              <select id="label" resultType="array">SELECT EXPR AS label, n FROM (VALUES (7), (9)) t(n) WHERE n = #{n}</select>
+              <select id="dynamic" resultType="array">SELECT ${expr} AS label, n FROM (VALUES (7), (9)) t(n)<if test="n != null"> WHERE n = #{n}</if></select>
+            </mapper>
+            XML;
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $rows = [['label' => "cost '$10'", 'n' => 7]];
+        $expected = [];
+        foreach (['Fixed' => SqlDialect::PgSql, 'Auto' => null] as $suffix => $target) {
+            $source = str_replace(['TARGET', 'EXPR'], [$suffix, $target === null ? '${expr}' : $literal], $xml);
+            $access = $this->access($db, $target, $source);
+            $args = $target === null ? ['expr' => $literal] : [];
+            self::assertSame($rows, $access->label(...($args + ['n' => 7])));
+            $expected[] = ['SELECT ' . $literal . $tail . ':n', ['n' => 7]];
+            foreach ([$literal, str_replace("\n", " -- currency\n", $literal)] as $expr) {
+                self::assertSame($rows, $access->dynamic(expr: $expr, n: 7));
+                $expected[] = ['SELECT ' . $expr . $tail . ':n', ['n' => 7]];
+            }
+        }
+        self::assertSame($expected, $calls);
+    }
+
+    public function testPostgresDriverBindsOnlyTheValueAfterAContinuedEscapeString(): void
+    {
+        $db = $this->client('PG');
+        $access = $this->access($db, SqlDialect::PgSql, <<<'XML'
+            <mapper namespace="Test\Generated\PgDriverLiteral">
+              <select id="read" resultType="array">SELECT E'cost '
+            '\'$10 :n ? #{hidden} ${text} -- label\'' AS label, #{n}::int AS n</select>
+            </mapper>
+            XML);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $sql = <<<'SQL'
+            SELECT E'cost '
+            '\'$10 :n ? #{hidden} ${text} -- label\'' AS label, :n::int AS n
+            SQL;
+        $label = 'cost \'$10 :n ? #{hidden} ${text} -- label\'';
+        $before = $db->statementCacheStats();
+        foreach ([7, 9] as $n) {
+            self::assertSame([compact('label', 'n')], $access->read(n: $n));
+        }
+        self::assertSame([[$sql, ['n' => 7]], [$sql, ['n' => 9]]], $calls);
+        self::assertSame($before['misses'] + 1, $db->statementCacheStats()['misses']);
+        self::assertSame($before['hits'] + 1, $db->statementCacheStats()['hits']);
+    }
+
+    public function testPostgresOptionalBindingDoesNotChangeTheReturnedLiteral(): void
+    {
+        $clients = ServerDatabase::registry('pgsql');
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\PgOptionalBinding">
+              <select id="label" resultType="array">SELECT E'cost ' -- currency
+            '\'$10 :rate\'' AS label FROM (VALUES (7)) AS sample(n)<if test="active"> WHERE n = #{n}</if></select>
+            </mapper>
+            XML, dialect: SqlDialect::PgSql);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $mapper = ($mapping->symbols->registry)::create($clients, new SessionContext());
+        $db = $clients->get('default');
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $results = [];
+        foreach ([true, false, true] as $active) {
+            $results[] = $mapper->label(active: $active, n: 7);
+        }
+        $sql = "SELECT E'cost '  \n'\\'$10 :rate\\'' AS label FROM (VALUES (7)) AS sample(n)";
+        $bound = [$sql . ' WHERE n = :n', ['n' => 7]];
+        self::assertSame([$bound, [$sql, null], $bound], $calls);
+        self::assertSame(1, $db->statementCacheStats()['misses']);
+        self::assertSame(1, $db->statementCacheStats()['hits']);
+        self::assertSame(1, $db->statementCacheStats()['size']);
+        self::assertSame(array_fill(0, 3, [['label' => "cost '$10 :rate'"]]), $results);
+    }
+
+    public static function postgresDirectLiterals(): iterable
+    {
+        foreach (['native' => false, 'emulated' => true] as $mode => $emulate) {
+            foreach (['$10 :rate', '$10 ?', '$10 :rate ?'] as $text) {
+                yield "$mode $text" => [$emulate, $text];
+            }
+        }
+    }
+
+    /** @dataProvider postgresDirectLiterals */
+    public function testPostgresDirectReadsPreservePlaceholderText(bool $emulate, string $text): void
+    {
+        $params = ['emulate_prepares' => $emulate] + ServerDatabase::parameters('pgsql');
+        $db = new PdoClient(new PgSqlPdoAccess($params));
+        $sql = "SELECT E'cost ' -- currency\n'\\'{$text}\\'' AS label";
+        $label = "cost '{$text}'";
+        $before = $db->statementCacheStats();
+        foreach ([null, []] as $bind) {
+            self::assertSame([['label' => $label]], $db->select($sql, $bind));
+            self::assertSame([['label' => $label]], iterator_to_array($db->selectStream($sql, $bind)));
+            self::assertSame([$label], iterator_to_array($db->selectStream($sql, $bind, firstColumn: true)));
+        }
+        self::assertSame($before, $db->statementCacheStats());
+    }
+
+    public function testPostgresLineCommentEndsBeforeTheBindingEvenWithBareCarriageReturn(): void
+    {
+        $db = $this->client('PG');
+        foreach (["\n", "\r\n", "\r"] as $eol) {
+            $sql = "SELECT 'a\rb' AS label -- note{$eol}, :n::int AS n";
+            self::assertSame([['label' => "a\rb", 'n' => 7]], $db->select($sql, ['n' => 7]));
+        }
+    }
+
+    public function testPostgresDollarQuotedCommentTextDoesNotHideTheFollowingBinding(): void
+    {
+        $db = $this->client('PG');
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $expected = [];
+        $examples = ['$$' => "--\r", '$tag$' => "C:\\tmp ' /*", '$тег$' => '-- $10 :rate ?', '$q$' => 'x$tag'];
+        foreach ($examples as $tag => $label) {
+            $sql = 'SELECT ' . $tag . $label . $tag . ' AS label';
+            $query = Query::raw($sql . ', ?::int AS n', [7], SqlDialect::PgSql);
+            self::assertSame([['label' => $label]], $db->select($sql));
+            self::assertSame([['label' => $label, 'n' => 7]], $db->select((string)$query, $query->getBindParams()));
+            $expected[] = [$sql, null];
+            $expected[] = [$sql . ', :__qbr0::int AS n', ['__qbr0' => 7]];
+        }
+        self::assertSame($expected, $calls);
+    }
+
+    public function testPostgresOptionalBindingKeepsJsonOperatorsAndQuotedQuestionMarksDistinct(): void
+    {
+        $sql = <<<'SQL'
+            SELECT '{"n":1}'::jsonb ?? 'n' AS present, '??' AS a, $$??$$ AS b, E'cost '
+            '\'?? :rate\'' AS label /* ?? */
+            SQL;
+        $rows = [['present' => true, 'a' => '??', 'b' => '??', 'label' => "cost '?? :rate'"]];
+        foreach ([false, true] as $emulate) {
+            $params = ['emulate_prepares' => $emulate] + ServerDatabase::parameters('pgsql');
+            $db = new PdoClient(new PgSqlPdoAccess($params));
+            $calls = [];
+            $db->setLogger(static function ($kind, $query, $bind) use (&$calls): void {
+                $calls[] = [$query, $bind];
+            });
+            $bound = $sql . ' WHERE :n::int = 7';
+            self::assertSame($rows, $db->select($bound, ['n' => 7]));
+            self::assertSame($rows, $db->select($sql));
+            self::assertSame($rows, iterator_to_array($db->selectStream($sql, [])));
+            self::assertSame([[$bound, ['n' => 7]], [$sql, null], [$sql, []]], $calls);
+        }
+    }
+
+    public function testPostgresTrimCanLeaveACastAfterRemovingAColon(): void
+    {
+        $db = $this->client('PG');
+        $access = $this->access($db, SqlDialect::PgSql, <<<'XML'
+            <mapper namespace="Test\Generated\PgTrimCast">
+              <select id="pick" resultType="array">SELECT 1<trim prefixOverrides=":">:::int</trim> AS n</select>
+            </mapper>
+            XML);
+        self::assertSame([['n' => 1]], $access->pick());
+    }
+
+    public function testPostgresNationalDollarTagsProtectLiteralContents(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE sensors (id INT, tenant_id INT)');
+        $db->insert('INSERT INTO sensors VALUES (1, 1), (2, 2)');
+        $literal = '$Тэг$ WHERE  label :unused $Тэг$';
+        $expected = $db->select("SELECT id, ' WHERE  label :unused ' AS label FROM sensors WHERE tenant_id = 1 ORDER BY id");
+        self::assertSame([1], array_map('intval', array_column($expected, 'id')));
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\TagTARGET" tenantColumn="tenant_id" tenantParam="org">
+              <select id="labels" resultType="array" textSubstitution="raw">
+                SELECT id, EXPR AS label FROM sensors <if test="sort">ORDER BY id</if>
+              </select>
+            </mapper>
+            XML;
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        foreach (['Auto' => null, 'Fixed' => SqlDialect::PgSql] as $suffix => $target) {
+            $mapper = str_replace(['TARGET', 'EXPR'], [$suffix, $target === null ? '${expr}' : $literal], $xml);
+            $access = $this->access($db, $target, $mapper);
+            $args = $target === null ? ['expr' => $literal] : [];
+            self::assertSame($expected, $access->labels(...($args + ['org' => 1, 'sort' => true])));
+            self::assertSame(["SELECT id, $literal AS label FROM sensors WHERE tenant_id = :org ORDER BY id", ['org' => 1]], end($calls));
+        }
+        self::assertCount(2, $calls);
     }
 
     public function testPostgresSliceKeepsTheTenantFilterAndDollarQuotedText(): void

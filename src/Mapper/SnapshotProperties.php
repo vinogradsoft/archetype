@@ -34,23 +34,80 @@ final class SnapshotProperties
     }
 
     /**
+     * A snapshot reader can use ?? null for both an uninitialized slot and an explicit null.
+     * Keep the former absent until the application actually assigns it.
+     *
+     * @param array<string, mixed> $values
+     * @param array<string, true> $loaded
+     * @return array<string, mixed>
+     */
+    public static function initializedValues(object $entity, array $values, array $loaded): array
+    {
+        foreach ($values as $property => $value) {
+            if ($value === null && !isset($loaded[$property]) && self::slot($entity, $property)?->isInitialized($entity) === false) {
+                unset($values[$property]);
+            }
+        }
+        return $values;
+    }
+
+    /**
+     * A setter for a missing column can also assign a scalar we were asked to skip.
+     * Restore the original backing value without running a second application setter.
+     *
+     * @param array<string, true> $properties
+     * @return \Closure():void
+     */
+    public static function preserve(object $entity, array $properties): \Closure
+    {
+        $saved = [];
+        foreach ($properties as $property => $_) {
+            $slot = self::slot($entity, $property);
+            if ($slot === null || !$slot->isInitialized($entity)) {
+                continue;
+            }
+            $value = $slot->getRawValue($entity);
+            if (is_scalar($value) || $value === null) {
+                $saved[] = [$slot, $value];
+            }
+        }
+        return static function () use ($entity, $saved): void {
+            foreach ($saved as [$slot, $value]) {
+                if (!$slot->isInitialized($entity) || $slot->getRawValue($entity) !== $value) {
+                    $slot->setRawValue($entity, $value);
+                }
+            }
+        };
+    }
+
+    /**
      * @param list<string> $properties Unmapped fields a constructor, setter or hook can initialize.
      * @param array<string, true> $loaded
      */
     public function remember(object $entity, array $properties, array $loaded): void
     {
+        $initial = $this->initial[$entity] ?? [];
         foreach ($properties as $property) {
+            if (isset($loaded[$property])) {
+                continue;
+            }
+            // A later setter can also reset a constructor override to the PHP default.
+            unset($initial[$property]);
             $slot = self::slot($entity, $property);
-            if (isset($loaded[$property]) || $slot === null || !$slot->isInitialized($entity)) {
+            if ($slot === null || !$slot->isInitialized($entity)) {
                 continue;
             }
             $value = $slot->getRawValue($entity);
             if (($slot->hasDefaultValue() && $value === $slot->getDefaultValue()) || (!is_scalar($value) && $value !== null)) {
                 continue;
             }
+            $initial[$property] = $value;
+        }
+        if ($initial !== []) {
             $this->initial ??= new \WeakMap();
-            $this->initial[$entity] ??= [];
-            $this->initial[$entity][$property] = $value;
+            $this->initial[$entity] = $initial;
+        } elseif (isset($this->initial[$entity])) {
+            unset($this->initial[$entity]);
         }
     }
 

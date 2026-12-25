@@ -22,9 +22,11 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
         HttpAccess $access,
         ?TransactionExecutor $tx = null,
         ?callable $logger = null,
-        private readonly ?HttpSecurityValidator $endpointValidator = null
+        private readonly ?HttpSecurityValidator $endpointValidator = null,
+        private readonly int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     )
     {
+        HttpTransportResponse::requireLimit($maxResponseBytes);
         $this->http = $http;
         $this->access = $access;
         $this->tx = $tx;
@@ -190,7 +192,8 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
                     $tokenProvider->refresh();
                     $headers['Authorization'] = HttpHeaders::value('Authorization', 'Bearer ' . $tokenProvider->getToken());
                 }
-                $resp = $this->http->postJson($uri, $headers, $body, 10.0, $ips);
+                $resp = $this->http->postJson($uri, $headers, $body, 10.0, $ips, $this->maxResponseBytes);
+                $resp->assertWithinLimit($this->maxResponseBytes);
                 $code = $resp->statusCode;
                 if ($code === 401 && !$refresh && $tokenProvider !== null) {
                     $refresh = true;
@@ -199,12 +202,15 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
                 if ($code !== 429 && ($code < 500 || $code > 599)) {
                     return $this->decodeJson($resp);
                 }
-            } catch (InvalidHttpInput $e) {
-                throw $e;
-            } catch (\JsonException $e) {
-                $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $uri);
-                throw new \RuntimeException('Invalid JSON payload/response: ' . $safeMessage, 0, $e);
             } catch (\Throwable $e) {
+                HttpResponseTooLarge::rethrowIfPresent($e);
+                if ($e instanceof InvalidHttpInput) {
+                    throw $e;
+                }
+                if ($e instanceof \JsonException) {
+                    $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $uri);
+                    throw new \RuntimeException('Invalid JSON payload/response: ' . $safeMessage, 0, $e);
+                }
                 $lastError = $e;
             }
             $refresh = false;

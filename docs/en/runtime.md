@@ -27,6 +27,41 @@ Share a context only when each type and ID identify the same row across all mapp
 2. Replace separate map arguments to `MapperRegistry` with one context. For a [factory](#register-a-mapper-factory), accept the context provided by the registry. Migrate custom stateful mappers to `ManagedMapper::sessionContext()`. If your application already has a query named `sessionContext`, rename both its interface method and the corresponding statement.
 3. Regenerate **all** mappings into a clean output directory, rebuild the autoloader and deploy the generated PHP and its callers together. Restart long-running workers. Older generated classes refer to removed interfaces and cannot run with this version.
 
+## Set the tenant and author for graph writes
+
+A graph write can call a scoped statement without a repository call from your code. Supply the values your application has authorized for the session. Keep one tenant per session and use a separate [cache namespace](#share-query-results-across-processes) for each independent visibility boundary.
+
+```php
+$session = new \Archetype\Mapper\SessionContext(tenant: 7, actor: 31);
+$notes = NotesRegistry::create($clients, $session);
+$registry = new \Archetype\Mapper\MapperRegistry([Note::class => $notes], $session);
+$work = new \Archetype\Mapper\UnitOfWork($registry, $db->getTransactionManager());
+
+$work->add($first);                   // Author 31
+$session->setActor(42);
+$work->markDirty($second, ['title']); // Author 42
+$work->flush();
+```
+
+- The graph uses the session tenant for an active `tenantParam`. It uses the actor for `auditActorParam` on inserts and on updates with `auditUpdatedByColumn`. Deletes use only applicable policies. An audited detach can still require an actor. Give the two parameters distinct names.
+- Each operation captures its actor when scheduled. Merged update masks keep the first actor. A removal that replaces an update captures its own context. Automatic changes capture the actor when `flush()` detects them. A cascade uses the root's values throughout. Clearing the current actor does not cancel a scheduled cascade. A child fully covered by it needs no second actor. An immediate graph call captures them at entry. A retry of the same queued operation keeps them.
+- `persistAll()` and `removeAll()` capture each distinct item as it is received. The generated path checks the whole input before writing the first chunk. A custom bulk callback owns its SQL, scope and audit values. A graph it invokes directly uses the session at that call. Relation batch statements accept one collection argument. Use per-child statements when a tenant or author argument is required.
+- Direct repository methods still bind the caller's explicit arguments. `applyTenantScope="false"` disables the implicit tenant predicate for that statement. Review the SQL in either case. `PolicyScopeProvider` supplies read predicates and has no role in choosing an author.
+
+A required value must be non-null and match the method argument and each mapped property or setter that receives it. Give the tenant and audit fields separate columns and properties. A mapped tenant value must agree with the session. Checks run before the first write. Correct a conflicting object before retrying. If the captured author was missing, call `clear()` to discard the pending batch, set the actor and schedule the intended operations again. Only clear a queue you are prepared to rebuild.
+
+Map policy columns as mutable scalar properties when you want the graph to update them. Use [matching column names or a `writeMap`](mapping.md#filter-rows-for-each-organisation). Keep mapped tenant ID components assigned and stable. An ordinary protected insert or update of a keyed object must affect one row. Drivers that report zero for unchanged values can require a version increment. The graph synchronizes the tenant and written author fields with the object and snapshot. An UPSERT can leave the proposed values unconfirmed. [Reload after a conflict](#write-a-mapped-upsert).
+
+The update chain shares one field allowlist. It excludes the active tenant and mapped author fields, including the creator when the update takes no actor argument. `markDirty()` rejects those keys. A direct `updateGraph()` drops them from the mask.
+
+Keep policy columns out of all `fields.*` assignments, even under a different key. With a tenant or author policy, compilation fails if the compiler cannot determine which columns a branch writes. For example, in a masked update, write `title = #{doc.title}, code = #{doc.code}` as separate assignments in the same branch. A tuple target such as `(title, code)` cannot be checked.
+
+Use unqualified targets such as `title` for portable mappings. With a fixed MySQL or MariaDB dialect, `UPDATE docs AS d` also permits `d.title`. Without an alias, use `docs.title`. In PostgreSQL the same notation can refer to a composite column. A dynamic `<where>` may be followed by a comment, a statement terminator or a clause supported by the database, such as `ORDER BY id LIMIT 1` on MySQL and MariaDB.
+
+A transaction rollback restores graph-assigned fields and managed state. Entity cache eviction follows the outer commit. Without a transaction, earlier SQL and its effects can survive a later failure. Each independent `flushEvery` chunk has its own transaction unless you join an outer one.
+
+**Upgrade** the runtime and regenerate the whole mapper set together. Pass the same session to the generated registry and `MapperRegistry`. Unscoped mappings can still use `new SessionContext()`. Update [custom graph writers](#track-custom-graph-writes) to pass the collection state through each cascade. See the [generated graph tests](../../tests/Integration/CodegenGraphWriteContextTest.php) for a complete SQLite example.
+
 ## Understand a managed object
 
 Suppose you read `MSK-01` twice before calling `flush()`. Between the two reads, you set the temperature to `15`.
@@ -44,6 +79,8 @@ Keep the ID stable after loading or scheduling an object. A `null`, an empty str
 The session records which properties each read supplied. If a join loads only `id` and `name`, leaving `address` at its PHP default does not trigger an update. A full update that would write that default throws `LogicException` before SQL runs. Load the missing fields first, for example with a wider `lookup="primaryKey"`.
 
 If you assign a different scalar value to `address`, a wider read keeps your edit on the same object and uses the database value for change detection. You can also flush the edit directly when the writer has all the values it needs. To intentionally write the initial value, load the field first. Assigning the same value is indistinguishable from leaving it untouched.
+
+A setter can initialize other fields. For example, `setName()` might also fill in `label`. If the query omits `label`, that side effect alone never schedules an update. A later read can still load the stored label. When completing a partial object, the mapper preserves scalar values you already loaded or edited.
 
 A second instance with the same key cannot join a queued write. If you explicitly update a detached copy, the mapper evicts the previous managed instance. Read the object again before making further edits.
 
@@ -91,6 +128,8 @@ By default, `persist()` rejects an entity with a missing ID before changing the 
 Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
 
 If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Within the same session, a retained partial object stays partial across `attach()` and `merge()`. A full update still checks for missing fields. The session uses weak references so that this protection ends when you release the object.
+
+An unread nullable scalar without a default, such as `public ?string $label`, can still be uninitialized after `attach()`, `merge()` or `snapshot()`. Assigning `null` to it then counts as an edit. If the property already held `null`, assigning it again leaves the value unchanged.
 
 Clearing only the snapshots preserves the checks for unloaded fields, even when a rollback restores a deleted object. If the rollback undoes a newly loaded relation, the mapper also removes its loaded flag.
 
@@ -146,6 +185,24 @@ An `AfterCommitException` means the write has already committed. Do not repeat i
 An `AfterRollbackException` means the database rolled back but a callback failed. All remaining rollback callbacks still run. Inspect `$error->callbackFailure` for the first failure and `$error->getPrevious()` for the original operation error, if any. Clear the session and reload the affected objects before issuing new writes. Automatic retries require the same queued operations, instances, field masks and keys after rollback.
 
 Leave the transaction open for `transactional()` to finish. Close any additional savepoints before returning. Ending the original transaction and starting another at the same depth aborts the automatic flush or commit. The replacement belongs to the caller. A retry also requires the original parent scope.
+
+### Retry a collection write
+
+Suppose you queued a book with actor 10. Its first entry conflicted with an existing row. After a confirmed rollback, the book is still queued. Replace the entry in the same `ArrayObject` and call `flush()` again.
+
+```php
+$session->setActor(72);              // Applies to future operations.
+$book->entries[0] = new Entry(22);
+$work->flush();                      // Writes entry 22 with actor 10.
+```
+
+Each explicit `flush()` reads the current arrays and repeatable collections, including nested ones. You can add or remove children or replace the container. An automatic transaction retry **inside** that call rechecks the same children selected by policy validation. Their fields can still change. Keep IDs and tenant values stable. The explicit list passed to `removeOrphans()` is fixed when you schedule that operation.
+
+- A `Generator`, a `NoRewindIterator` or a custom iterator implementing `Archetype\Mapper\SinglePassCollection` supplies one finite sequence. A retry of the same queued operation can reuse the completed sequence. Replace the source to change its contents or recover from an interrupted read.
+- An `AppendIterator` is repeatable only if every part is repeatable, including nested parts. With two `ArrayIterator` instances, a new `flush()` sees edits to either one. If either part is a `NoRewindIterator`, the queued operation replays the entire sequence in its original order, after any outer filters. To change that sequence, replace the whole input with a fresh one.
+- An `IteratorAggregate` normally supplies an iterator on each new call. Returning a fresh iterator lets the mapper see changes. Returning the same generator reuses its sequence. If the factory itself can only run once, implement `SinglePassCollection` alongside `IteratorAggregate`. Ordinary iterators must support another traversal. Read errors propagate.
+
+The mapper buffers references to validated children and single-pass inputs. Allow memory for the whole buffered collection even with `batchChunk`. For a new operation, including after `clear()`, provide a fresh single-pass source. See the [SQLite examples](../../tests/Integration/CodegenRelationWriteContextTest.php).
 
 ### What happens to related objects
 
@@ -204,6 +261,8 @@ A graph write can save an owner together with its children. For example, changin
 ### Choose the update for each object
 
 When using automatic change detection, register the writer for every managed class you edit, including children saved through the owner. One mapper can serve both classes, for example `[User::class => $writer, Project::class => $writer]`. A cascade that saves the detected changes covers those fields for the current flush.
+
+If both the user and a project change, `flush()` runs the owner's cascade before the automatically detected project update, even if you loaded the project first. If only a project changes and its only update is `updateBatch` on the user, schedule the owner explicitly with `$uow->persist($user)`. This requests a full update of the user and its owned graph.
 
 Map each concrete class that participates in a write. A relation accepts its declared type and the variants listed in its discriminator. The concrete map selects the SQL for each write. All variants share the root identity space and its entity cache. After commit, a subtype write evicts the affected key or refreshes it through the root lookup for `read_write`.
 
@@ -324,7 +383,13 @@ The identity map answers “which PHP object represents this key?” A query cac
 
 Without caching, use `Registry::create($clients, $context)`. With an L2 region configured, you can pass `Registry::create($clients, $context, $factory, $logger)`. The optional parameters are named `l2CacheFactory` and `l2CacheLogger`. Only a query cache adds these dependencies to `DataAccess`. The mapper receives them for entities or collections.
 
-A query with `cacheTtl` caches rows by client name, region, SQL and bound values. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
+A query with `cacheTtl` caches rows by client name, region, final SQL and active bindings. This includes the predicate and values supplied by `policyScopeParam`. Two methods can share a result when all four inputs match. Binding keys, order and PHP types matter. For example, integer `7` and string `'7'` have separate entries. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
+
+Archetype serializes these inputs together, with byte lengths for strings and the exact bytes of floating-point values alongside the bindings. A NUL byte in SQL or a binary parameter cannot move a field boundary. The driver still determines which SQL it accepts. Use only trusted SQL for `raw` substitutions and bind application data.
+
+Use the same PHP `serialize_precision` setting on all workers. Different settings can cause extra misses for floating-point bindings. Prefer `-1` to preserve the precision of floats in result rows serialized for Redis and Memcached.
+
+**Upgrading query keys.** The logical key passed to a query region and its logger now starts with `q2:` followed by a 32-digit hexadecimal digest. Treat the whole key as opaque. Update all workers and CLI processes. Older workers can still read ambiguous entries. Expect a cold cache and extra SQL on the first reads. The new runtime never looks up the old keys. Let shared entries expire and restart long-lived workers to release in-memory entries. This change alone needs no mapper regeneration, namespace change or revision file reset. Entity and collection keys are unaffected.
 
 Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.
 
@@ -334,9 +399,28 @@ Region lists and diagnostics trim names, drop blanks, merge duplicates and sort 
 
 ### Share query results across processes
 
+Pass an explicit nonblank `namespace` when constructing a Redis or Memcached factory, an `ArrayL2CacheFactory` with a supplied store, or a region directly. A private `new ArrayL2CacheFactory($config)` needs no namespace. Reuse that factory only within one visibility boundary. For example, to share a store inside a worker, use
+
+```php
+$store = new \Archetype\Cache\ArrayCacheStore();
+$config = new \Archetype\Cache\RegionsConfiguration();
+$east = new \Archetype\Cache\ArrayL2CacheFactory($config, namespace: 'directory:prod:east', store: $store);
+$west = new \Archetype\Cache\ArrayL2CacheFactory($config, namespace: 'directory:prod:west', store: $store);
+```
+
+Choose stable names at application startup from trusted configuration for the logical database and who can see its rows. Keep the namespace across reconnections. Exclude credentials, DSNs, object IDs and arbitrary request values. A bound tenant parameter affects the query key. Connection state and permissions can also affect visibility. If changing the author changes read access, start a fresh session with the appropriate registries and factory. Custom factories must isolate all regions, locks, versions and query revisions together.
+
+If groups can see overlapping rows, a write must invalidate every affected group. The built-in factories invalidate only their own namespace. Where you cannot coordinate this, omit shared caching for those results and keep any local cache within a single visibility boundary. Remove `cacheTtl` to disable query caching altogether.
+
+When leaving the implicit `archetype:l2` namespace, stop old writers and readers, then start all workers and the CLI in a fresh namespace. Never allow writers in just one namespace while both groups serve cached results. Retire the old regions with their original configuration only if you own them. Allow old entries to expire or remove only known obsolete keys and revision files after the last user stops. Never flush the entire service.
+
 For Redis or Memcached, pass the absolute path of a private writable directory as `queryRevisionDirectory` when the mapper caches query results. Create it outside the generated tree. Every reader, writer and CLI bootstrap sharing a namespace must see **the same files**. Entity and collection caching alone needs no directory.
 
-Use a real directory owned by the effective user of the application and CLI. On POSIX, create it with mode `0700` under a trusted parent and enable `ext-posix`. Shared query caching requires `posix_geteuid()` and rejects group or other write access. Each revision file must be a regular file owned by that user with exactly one link. If the directory or file cannot be verified, reads bypass the cache and writes that require invalidation stop before SQL.
+Create a real directory with mode `0700` under a trusted parent. Run every worker and the CLI as its owner with `ext-posix` and `posix_geteuid()` available. Keep ownership, access and all parent paths stable while the cache is in use. Each `*.revision` file must be a regular file owned by that user with exactly one link. Neither the directory nor the file may allow group or other writes.
+
+Set `umask 0077` **before starting** the processes and check any inherited ACLs. With ordinary POSIX permissions this creates files with mode `0600`. A file with `0644` is also accepted. On every open, including creation, Archetype checks the actual permissions of both the open file and its directory entry. A permissive mask such as `0002` can leave an empty `0664` file. Archetype refuses to use it and leaves the permissions unchanged. Reads go straight to SQL without filling the cache, writes requiring invalidation stop before DML and manual eviction reports an error.
+
+Before upgrading, check existing journals as well as process settings. A permission change alone cannot establish that old revisions are valid. If anyone else could write them, stop **all** users of the namespace, provision a fresh private directory, switch every process to a new namespace and restart them together. Keep old journals and entries out of the new setup. Never replace live journals while a writer can hold a lock. This permission check alone requires no mapper regeneration.
 
 Configure the Redis client with `Redis::SERIALIZER_NONE` and leave it unchanged while the cache is in use.
 
@@ -376,7 +460,7 @@ The guarantee covers writes with automatic invalidation enabled and the configur
 
 Custom transaction executors must implement `TransactionHookExecutor` and return a fresh outer scope ID from `getScopeId(1)` for each new transaction. A write inside a transaction that requires invalidation fails before SQL if either is missing.
 
-**Upgrade all workers together.** Regenerate the mappers, configure the shared directory and start with a new cache namespace. Custom `L2CacheFactory` implementations must return `QueryRevisions` from `getQueryRevisions()`. Its `current()` returns an opaque string or `null` to bypass caching. `beginInvalidation()` must protect readers before SQL and return a completion callback accepting `true` for invalidation or `false` for confirmed rollback. Shared implementations must remain safe if the callback never runs.
+**When migrating from timestamp regions to shared query revisions**, upgrade all workers together. Regenerate the mappers, configure the shared directory and start with a new cache namespace. Custom `L2CacheFactory` implementations must return `QueryRevisions` from `getQueryRevisions()`. Its `current()` returns an opaque string or `null` to bypass caching. `beginInvalidation()` must protect readers before SQL and return a completion callback accepting `true` for invalidation or `false` for confirmed rollback. Shared implementations must remain safe if the callback never runs.
 
 ### Reads and invalidation in a transaction
 
@@ -533,6 +617,7 @@ $config = [
     'strict_dns_resolution' => true,
     'allow_private_network' => false,
     'headers' => ['X-Service' => 'orders'],
+    'max_response_bytes' => 4 * 1024 * 1024,
 ];
 \Archetype\Database\HttpClientPolicy::assertProductionSafe($config, 'orders');
 $clients = new \Archetype\Database\ClientRegistry();
@@ -543,9 +628,15 @@ Production requires HTTPS and a nonempty list covering both the gateway and any 
 
 HTTP flags accept booleans, numeric 0 and 1 and the strings `0`, `1`, `false`, `true`, `no`, `yes`, `off` and `on` regardless of case. An unknown value is an error. Without an override the flags default to `false`, including when set to `null`.
 
-Both built-in transports require an absolute HTTP or HTTPS URI with a host. The client and transports check header names and reject CR, LF and NUL in values. After a 401 response, the client checks the refreshed Authorization header before sending it. For `/update` and `/delete`, the client uses `rowCount`, then `affected`, then zero. A `rowCount` of zero wins.
+The native transport requires an absolute HTTP or HTTPS URI with a host. The client and transport check header names and reject CR, LF and NUL in values. After a 401 response, the client checks the refreshed Authorization header before sending it. For `/update` and `/delete`, the client uses `rowCount`, then `affected`, then zero. A `rowCount` of zero wins.
 
 Archetype's error messages omit user information, the query string and the fragment from the request URI. They also escape line breaks. Keep credentials out of paths. A third-party exception in the cause chain can contain its own unfiltered text.
+
+### Limit each response body
+
+`max_response_bytes` accepts an integer from 1 to 67,108,864. The default is 4 MiB (4,194,304 bytes). The limit includes the complete JSON envelope and applies separately to each data, OAuth and error response, even without a `Content-Length` header. A body exactly at the limit is accepted. The native transport stops before appending an overflowing chunk. `Archetype\Database\HttpResponseTooLarge` stops processing before status handling, JSON decoding, token refresh or retries. An oversized token response supplies no token and no data request follows. A write may already have reached the gateway. Check its outcome before resubmitting it.
+
+Allow memory for both the body and the decoded PHP values. The decoded size depends on the structure of the rows. `selectStream()` still buffers a complete HTTP response. For large results, request pages with a stable order and a bounded row count, for example `WHERE id > #{lastId} ORDER BY id LIMIT 500`. Select only the columns you need.
 
 ### Address selection for API and OAuth
 
@@ -569,17 +660,18 @@ The registry chooses the first applicable transport below. `HttpClientPolicy::as
 | Source in selection order | Connection guarantee |
 | --- | --- |
 | `transport` implementing `HttpTransportInterface` | Receives the checked IPs on each call. A pinned mode requires `supportsIpPinning()` to return `true`. |
-| `http_client` with `post()` | `ObjectHttpTransportBridge` requires delegated address selection. |
-| `new ClientRegistry(sharedHttp: $client)` | An interface implementation follows the `transport` rule. Other objects use the bridge. |
+| `new ClientRegistry(sharedHttp: $client)` | The shared client must implement `HttpTransportInterface` and follows the same pinning rule. |
 | No supplied client | `NativeHttpTransport` sets [`CURLOPT_RESOLVE`](https://curl.se/libcurl/c/CURLOPT_RESOLVE.html) for the original host and port and [disables proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html) on pinned requests. These rules also apply to a supplied native transport. |
 
-The bridge requests `allow_redirects=false` and `http_errors=false`. The supplied object must honor those options, timeouts and TLS verification. A generic `post()` interface cannot guarantee the peer address. A bridge or a transport with unavailable pinning fails at client creation in every pinned mode.
+The transport must disable redirects, preserve error bodies within the limit, honor timeouts and verify TLS. When a mode requires pinning, the registry refuses transports without that capability during client creation.
 
 ### Upgrading HTTP integrations
 
 - If an empty DNS answer used to fall through to the HTTP library, make the name resolvable before the first call. For a custom lookup, pass `dnsResolver: $resolver` to `ClientRegistry`. Return an array of IP strings or `[]` for no answer. A thrown exception or invalid answer, including `false`, raises a sanitized `RuntimeException` even in non-strict mode when the resolver runs.
-- To keep address checks, remove an incompatible `http_client` or shared client, or select `'transport' => new \Archetype\Database\NativeHttpTransport()` explicitly. Review network access if your deployment relies on a proxy. Enabling private access changes the security policy.
-- Implement `supportsIpPinning(): bool` and add a fifth parameter `?array $pinnedIps = null` to both `postJson()` and `postForm()`. Only `null` delegates resolution. Reject an empty or unsupported list before sending. Keep the original Host and TLS server name, prohibit redirects and never let a proxy, another lookup or a pooled connection select an address outside the list. A custom `curlPerformer` must honor all options and return an integer `statusCode` and string `body`. A `false` body raises `TypeError`.
+- Remove `http_client` and `ObjectHttpTransportBridge`. A generic `post()` returning an already buffered body cannot enforce a read limit. Use the built-in transport or implement `HttpTransportInterface` and supply it as `transport` or `sharedHttp`. Review proxy requirements without relaxing the address policy.
+- Implement `supportsIpPinning(): bool` and add a fifth parameter `?array $pinnedIps = null` to both `postJson()` and `postForm()`. Only `null` delegates resolution. Reject an empty or unsupported list before sending. Keep the original Host and TLS server name, prohibit redirects and never let a proxy, another lookup or a pooled connection select an address outside the list.
+- Add the sixth parameter `int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES` to both methods. Count bytes as they arrive, after any decompression. Stop before accepting a chunk that exceeds the remaining budget and throw `new HttpResponseTooLarge($maxResponseBytes)`. Preserve this exception in decorators. The client checks the returned string before processing it. Only the transport can bound its own buffering. A custom `curlPerformer` must apply the provided options, feed `CURLOPT_WRITEFUNCTION`, stop on a short write and return just the integer HTTP status.
+- When constructing `HttpClient` and `OAuth2ClientCredentialsTokenProvider` directly, pass the same `maxResponseBytes` to both.
 - For low-level use, replace the native `resolveProvider` and per-request callbacks with one `HttpSecurityValidator` configured at construction for both `HttpClient` and `OAuth2ClientCredentialsTokenProvider`. Use `validateHttpEndpoint($field, $uri)` at setup and `requestIps($field, $uri)` for a send. Direct calls without a validator or without pinned IPs leave the corresponding policy to the caller.
 
 ## Register a client factory
@@ -646,13 +738,17 @@ The registry caches the result only after checking its context. A factory that r
 
 For a custom mapper that tracks objects, implement `Archetype\Mapper\ManagedMapper`. Store the supplied context in a readonly property, return it from `sessionContext(): SessionContext` and use its `identityMap` and `snapshotMap`. Objects without managed state can register directly without implementing this interface.
 
-Register a `WriteGraphMapper` for each class you intend to change. An explicit operation such as `persist()` or `remove()` requires a writer when you schedule it. Before writing the batch, `flush()` checks queued operations and automatically detected edits. A missing or read-only mapper raises `RuntimeException` with the class name. A failing mapper factory also stops the flush. Pending operations remain available for retry.
+Register a `WriteGraphMapper` for each class you intend to change. An explicit operation such as `persist()` or `remove()` requires a writer when you schedule it. Before writing the batch, `flush()` checks queued operations and automatically detected edits. A missing or read-only mapper raises `RuntimeException` with the class name. A failing mapper factory also stops the flush. If change detection fails, the queue keeps the operations and field masks it had before the scan. The next `flush()` recalculates automatic changes from the current objects.
 
 Unchanged objects loaded by another mapper can share the session without a writer in this registry. The automatic check compares tracked fields with the snapshot and checks edits to omitted scalar fields known to writers in the session. If you clear the snapshot of a managed object loaded by a generated mapper, the full update requires a writer. With `setAutoDetectChanges(false)`, only explicitly scheduled operations are checked.
 
 Generated methods resolve default constants in the scope that declared the method. Use accessible constants or enum cases in repository and lazy class signatures. Pass objects explicitly if the default would require a `new` expression.
 
 ### Track custom graph writes
+
+Use `ContextualWriteGraphMapper` for implicit policy values or cursor replay. Its `validateWriteContext()` now takes `WriteCollections $collections` as its fourth argument. Check all applicable policies before DML. Forward both optional arguments `$write` and `$collections` through graph methods and child calls. Use the same instance of `WriteCollections` for validation and writing within a flush. In the optional `$covered` map mark only objects whose entire snapshot the cascade will replace. Writers that need neither facility can implement `WriteGraphMapper`.
+
+For a custom mapper with cascades, declare `public const array OWNED_UPDATES = [User::class => [Project::class]]`. List the concrete classes each owner can update, including nested children. The default is an empty array. The unit of work uses this information only to order pending updates. It still checks which fields the cascade actually wrote on each instance.
 
 Generated graph methods record snapshots on insert and update, including direct calls outside `UnitOfWork`. Custom `WriteGraphMapper` implementations must do the same through the registry's `SharedSnapshotMap`. Call `$snapshots->put($type, $key, $snapshot, $writtenFields, $tx, $entity)` with the written instance. For a partial update, include only the fields actually written in `$writtenFields`. Regenerate all classes together when upgrading.
 

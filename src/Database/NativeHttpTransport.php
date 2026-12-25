@@ -6,11 +6,14 @@ namespace Archetype\Database;
 final class NativeHttpTransport implements HttpTransportInterface
 {
     /**
-     * @var \Closure(string,array<int,mixed>):array{statusCode:int,body:string}
+     * @var \Closure(string,array<int,mixed>):int
      */
     private \Closure $curlPerformer;
 
-    /** @param null|callable(string,array<int,mixed>):array{statusCode:int,body:string} $curlPerformer */
+    /**
+     * @param null|callable(string,array<int,mixed>):int $curlPerformer
+     *        Pass response chunks to CURLOPT_WRITEFUNCTION and return only the HTTP status.
+     */
     public function __construct(?callable $curlPerformer = null)
     {
         $this->curlPerformer = $curlPerformer !== null
@@ -26,11 +29,12 @@ final class NativeHttpTransport implements HttpTransportInterface
 
     #[\Override]
     public function postJson(
-        string $uri,
-        array $headers,
-        string $jsonBody,
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] string $jsonBody,
         float $timeoutSeconds,
         ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
@@ -38,16 +42,18 @@ final class NativeHttpTransport implements HttpTransportInterface
             body: $jsonBody,
             timeoutSeconds: $timeoutSeconds,
             pinnedIps: $pinnedIps,
+            maxResponseBytes: $maxResponseBytes,
         );
     }
 
     #[\Override]
     public function postForm(
-        string $uri,
-        array $headers,
-        array $formParams,
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] array $formParams,
         float $timeoutSeconds,
         ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
@@ -55,6 +61,7 @@ final class NativeHttpTransport implements HttpTransportInterface
             body: http_build_query($formParams, '', '&', PHP_QUERY_RFC3986),
             timeoutSeconds: $timeoutSeconds,
             pinnedIps: $pinnedIps,
+            maxResponseBytes: $maxResponseBytes,
         );
     }
 
@@ -63,12 +70,14 @@ final class NativeHttpTransport implements HttpTransportInterface
      * @param list<string>|null $pinnedIps
      */
     private function request(
-        string $uri,
-        array $headers,
-        string $body,
+        #[\SensitiveParameter] string $uri,
+        #[\SensitiveParameter] array $headers,
+        #[\SensitiveParameter] string $body,
         float $timeoutSeconds,
         ?array $pinnedIps,
+        int $maxResponseBytes,
     ): HttpTransportResponse {
+        HttpTransportResponse::requireLimit($maxResponseBytes);
         $endpoint = HttpSecurityValidator::transportEndpoint($uri, 'native');
         $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds);
         if ($pinnedIps !== null) {
@@ -79,16 +88,30 @@ final class NativeHttpTransport implements HttpTransportInterface
             $options[CURLOPT_RESOLVE] = [self::resolveEntry($host, $port, $pinnedIps)];
         }
 
-        try {
-            $result = ($this->curlPerformer)($uri, $options);
-        } catch (\Throwable $error) {
-            throw new \RuntimeException(ExceptionMessageSanitizer::transportError($error->getMessage(), $uri));
-        }
+        $response = '';
+        $options[CURLOPT_WRITEFUNCTION] = static function (mixed $handle, string $chunk) use (&$response, $maxResponseBytes): int {
+            $length = strlen($chunk);
+            if ($response === null || $length > $maxResponseBytes - strlen($response)) {
+                // Release the partial body. A short write stops libcurl with CURLE_WRITE_ERROR.
+                $response = null;
+                return 0;
+            }
+            $response .= $chunk;
+            return $length;
+        };
 
-        return new HttpTransportResponse(
-            statusCode: $result['statusCode'],
-            body: $result['body']
-        );
+        try {
+            $status = ($this->curlPerformer)($uri, $options);
+            if ($response !== null) {
+                return new HttpTransportResponse($status, $response);
+            }
+        } catch (\Throwable $error) {
+            if ($response !== null) {
+                HttpResponseTooLarge::rethrowIfPresent($error);
+                throw new \RuntimeException(ExceptionMessageSanitizer::transportError($error->getMessage(), $uri));
+            }
+        }
+        throw new HttpResponseTooLarge($maxResponseBytes);
     }
 
     /**
@@ -105,7 +128,6 @@ final class NativeHttpTransport implements HttpTransportInterface
 
         $options = [
             CURLOPT_POST => true,
-            CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => $curlHeaders,
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_FOLLOWLOCATION => false,
@@ -152,9 +174,8 @@ final class NativeHttpTransport implements HttpTransportInterface
 
     /**
      * @param array<int,mixed> $options
-     * @return array{statusCode:int,body:string}
      */
-    private function performCurlRequest(string $uri, array $options): array
+    private function performCurlRequest(string $uri, array $options): int
     {
         if (!function_exists('curl_init')) {
             throw new \RuntimeException('cURL extension is not available (ext-curl is required)');
@@ -169,8 +190,7 @@ final class NativeHttpTransport implements HttpTransportInterface
             throw new \RuntimeException('Unable to configure cURL request');
         }
 
-        $result = curl_exec($handle);
-        if (!is_string($result)) {
+        if (curl_exec($handle) !== true) {
             $message = curl_error($handle);
             if ($message === '') {
                 $message = 'unknown cURL transport error';
@@ -178,9 +198,6 @@ final class NativeHttpTransport implements HttpTransportInterface
             throw new \RuntimeException($message);
         }
 
-        return [
-            'statusCode' => curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
-            'body' => $result,
-        ];
+        return curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
     }
 }

@@ -19,12 +19,13 @@ final class MemcachedL2CacheFactory implements L2CacheFactory
     public function __construct(
         private readonly MemcachedMetaClient $memcached,
         private readonly RegionsConfiguration $configuration,
-        private readonly string $namespace = 'archetype:l2',
+        private readonly string $namespace,
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
         private readonly int $lockRetryDelayUs = 1000,
         private readonly ?string $queryRevisionDirectory = null,
     ) {
+        RegionKeySpace::requireNamespace($namespace);
     }
 
     #[\Override]

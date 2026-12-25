@@ -8,4 +8,6 @@ enum GraphArgument
 {
     case ENTITY;
     case FIELDS;
+    case TENANT;
+    case ACTOR;
 }

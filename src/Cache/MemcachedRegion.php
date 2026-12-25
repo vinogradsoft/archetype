@@ -11,7 +11,7 @@ class MemcachedRegion implements Region
         protected readonly MemcachedMetaClient $memcached,
         protected readonly string $name,
         string $kind,
-        string $namespace = 'archetype:l2'
+        string $namespace
     ) {
         $this->keySpace = new RegionKeySpace($kind, $name, $namespace);
     }

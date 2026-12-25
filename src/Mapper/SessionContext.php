@@ -18,10 +18,18 @@ final class SessionContext
     /** @internal No registry or dispatch on writes without entity caching. */
     public private(set) ?SessionEntityCaches $entityCaches = null;
 
-    public function __construct()
-    {
+    public function __construct(
+        public readonly int|string|bool|float|null $tenant = null,
+        public private(set) int|string|bool|float|null $actor = null,
+    ) {
         $this->identityMap = new SharedIdentityMap();
         $this->snapshotMap = new SharedSnapshotMap($this->identityMap);
+    }
+
+    /** Change the actor for future operations. A different tenant needs its own session. */
+    public function setActor(int|string|bool|float|null $actor): void
+    {
+        $this->actor = $actor;
     }
 
     /** @internal A lookup can reuse objects loaded by any mapper in this session. */
@@ -242,6 +250,7 @@ final class SessionContext
      * @param array<string, mixed> $row
      * @param \Closure(object, array<string, mixed>, string, array<string, true>):array<string, mixed> $hydrate
      * @param callable(object):array<string, mixed> $snapshot
+     * @param list<string> $completionProperties Slots a setter or hook may assign as a side effect.
      */
     public function completeRead(
         string $type,
@@ -253,6 +262,7 @@ final class SessionContext
         \Closure $hydrate,
         callable $snapshot,
         ?TransactionScope $scope,
+        array $completionProperties = [],
     ): void {
         $original = $this->snapshotMap->get($type, $key)
             ?? throw new \LogicException("Cannot complete a partial read of {$type} without a snapshot.");
@@ -260,9 +270,27 @@ final class SessionContext
             $known = $this->snapshotMap->projection($entity) ?? [];
             $missing = array_diff_key($properties, $known);
             $edits = $this->snapshotMap->unloadedEdits($entity, $missing);
-            $values = $hydrate($entity, $row, $prefix, $known + $edits);
+            $untouched = [];
+            $restore = null;
+            if ($completionProperties !== []) {
+                // Only take a new baseline for slots that were still clean before the setter ran.
+                $other = array_diff_key(array_fill_keys($completionProperties, true), $missing);
+                $unknown = array_diff_key($other, $known);
+                $untouched = array_diff_key($unknown, $this->snapshotMap->unloadedEdits($entity, $unknown));
+                $protect = $edits + array_diff_key($other, $untouched);
+                if ($protect !== []) {
+                    $restore = SnapshotProperties::preserve($entity, $protect);
+                }
+            }
+            try {
+                $values = $hydrate($entity, $row, $prefix, $known + $edits);
+            } finally {
+                if ($restore !== null) {
+                    $restore();
+                }
+            }
             // Retain earlier baselines, replace attach defaults and compare skipped edits to the actual row.
-            $updated = array_diff_key($original, $missing) + array_intersect_key($values, $edits) + $snapshot($entity);
+            $updated = array_diff_key($original, $missing, $untouched) + array_intersect_key($values, $edits) + $snapshot($entity);
             $scope?->assertCurrent();
         } catch (\Throwable $error) {
             $this->identityMap->discard($type, $key, $entity);
@@ -274,7 +302,7 @@ final class SessionContext
             $this->snapshotMap->discard($type, $key, $scope->executor);
         }
         $this->snapshotMap->put($type, $key, $updated);
-        $this->snapshotMap->recordLoaded($entity, $properties, $snapshot);
+        $this->snapshotMap->recordLoaded($entity, $properties, $snapshot, array_keys($untouched));
     }
 
     // A shallow clone would create a second owner of the same maps.

@@ -26,13 +26,13 @@ final class GenerationManifest
             return [];
         }
         $manifest = $directory->manifest;
-        $owned = OutputDirectory::exists($manifest);
+        $owned = PublicationPaths::exists($manifest);
         $hashes = [];
         self::scan($directory, '', $owned, $hashes);
         if (!$owned) {
             return [];
         }
-        $digest = OutputDirectory::hash($manifest);
+        $digest = $directory->paths->hash($manifest);
         if ($hashes !== [] && $digest === hash('sha256', self::encode($hashes))) {
             return $hashes;
         }
@@ -64,7 +64,7 @@ final class GenerationManifest
         }
         foreach ($entries as $name) {
             if ($name === '.' || $name === '..'
-                || ($prefix === '' && ($name === OutputDirectory::MANIFEST || $name === OutputDirectory::STAGING))
+                || ($prefix === '' && ($name === PublicationPaths::CODEGEN_MANIFEST || $name === PublicationPaths::CODEGEN_STAGE))
             ) {
                 continue;
             }
@@ -80,9 +80,10 @@ final class GenerationManifest
                 throw new OutputException("Linked path in managed output: {$path}");
             }
             if (is_dir($path)) {
+                $directory->paths->observe($path);
                 self::scan($directory, $relative . '/', true, $hashes);
             } elseif (str_ends_with(strtolower($name), '.php')) {
-                $hashes[$relative] = OutputDirectory::hash($path);
+                $hashes[$relative] = $directory->paths->hash($path);
             } else {
                 throw new OutputException("Unexpected file in managed output: {$path}");
             }

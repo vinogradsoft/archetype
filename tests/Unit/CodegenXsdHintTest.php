@@ -53,6 +53,24 @@ final class CodegenXsdHintTest extends TestCase
         (new MapperXmlParser())->parseDraft($xml);
     }
 
+    public function testOnlyTheCompilerCanCompareAliasesWithAQualifiedPolicyColumn(): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="App\Docs" tenantColumn="docs.org" tenantParam="tenant">
+              <resultMap id="Doc" type="App\Doc">
+                <id property="tenantId" column="ORG"/>
+                <result property="copy" column="org"/>
+              </resultMap>
+            </mapper>
+            XML;
+        // XSD 1.0 unique compares literal column values. The compiler also knows the mapper's policy.
+        $this->assertSchema($xml, true);
+        $this->assertSchema(str_replace('column="ORG"', 'column="org"', $xml), false);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("Duplicate policy column 'org'");
+        (new MappingCompiler())->validateXml($xml);
+    }
+
     public static function namespaces(): iterable
     {
         yield 'one segment' => ['Reports', 'Reports'];

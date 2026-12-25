@@ -12,13 +12,28 @@ use Archetype\Codegen\Linking\LinkedMapping;
 /** @internal Compiles one update chain for snapshotting, change detection and writes. */
 final class UpdateFieldPlanner
 {
-    /** @param list<StatementIr> $statements */
+    /**
+     * @param list<StatementIr> $statements
+     * @param array<string, GraphPolicyPlan> $policies
+     */
     public static function plan(
         LinkedMapping $linked,
         ResultMapIr $map,
-        array $statements
+        array $statements,
+        array $policies,
     ): UpdateFieldPlan {
+        // Every step shares the allowlist. A creator stays protected even on updates without an actor.
+        $protected = [];
+        if ($linked->mapper->getTenantColumn() !== null || $linked->mapper->getAuditActorParam() !== null) {
+            foreach ($statements as $statement) {
+                foreach ($linked->policyFields($map, $statement) as $path) {
+                    $protected[$path] = true;
+                }
+            }
+        }
+
         $properties = $masks = $allowlist = [];
+        $supplied = null;
         $optimistic = $fullOnlyStatement = null;
         foreach ($statements as $statement) {
             if ($statement->update?->optimisticLock) {
@@ -28,14 +43,37 @@ final class UpdateFieldPlanner
                 $optimistic = $statement;
             }
             $fields = self::properties($linked, $map, $statement);
+            $outputs = $policies[$statement->id]->assignments ?? [];
+            foreach ($outputs as $property => $_) {
+                $fields[$property] = $property;
+            }
+            // Keep any input the application SQL explicitly reads, even on a scoped write.
+            if ($outputs !== []) {
+                foreach ($linked->statements[$statement->id]->paths as [$root, $property]) {
+                    if ($property !== null && $root !== 'fields') {
+                        unset($outputs[$property]);
+                    }
+                }
+            }
+            $supplied = $supplied === null ? $outputs : array_intersect_key($supplied, $outputs);
             $properties += $fields;
-            $keys = array_fill_keys(array_keys($fields), true);
-            if (in_array('fields', $statement->getParamOrder(), true)) {
+            $version = $statement->update?->versionProperty;
+            if ($version !== null && isset($protected[$version])) {
+                throw new StatementPlanException($statement, "Policy field '{$version}' cannot also be the optimistic version");
+            }
+            $keys = [];
+            foreach ($fields as $key => $path) {
+                if (!isset($protected[$key]) && !isset($protected[$path])) {
+                    $keys[$key] = true;
+                }
+            }
+            if ($statement->hasFieldMask()) {
                 $keys = self::mask($map, $statement, $keys);
                 $masks[$statement->id] = $keys;
             } else {
                 $fullOnlyStatement ??= $statement->id;
             }
+            GraphPolicyPlan::checkUpdate($linked, $statement);
             $allowlist += $keys;
         }
         if ($statements === []) {
@@ -45,7 +83,7 @@ final class UpdateFieldPlanner
         }
         $required = [];
         $columns = $linked->resultColumns[$map->getId()];
-        foreach ($properties as $path) {
+        foreach (array_diff_key($properties, $supplied ?? []) as $path) {
             $required[$columns->root($path)] = true;
         }
         return new UpdateFieldPlan(
@@ -102,8 +140,8 @@ final class UpdateFieldPlanner
         }
         $unmapped = array_key_first(array_diff_key($assignments, $keys));
         if ($unmapped !== null) {
-            throw new \RuntimeException(
-                "Unknown SET key 'fields.{$unmapped}' for update '{$statement->id}' in resultMap '{$map->getId()}'"
+            throw new StatementPlanException(
+                $statement, "Unknown SET key 'fields.{$unmapped}' for update '{$statement->id}' in resultMap '{$map->getId()}'"
             );
         }
         $version = $statement->update?->versionProperty;

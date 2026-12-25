@@ -75,6 +75,7 @@ final readonly class MappedStateRenderer
         InsertKeyPlan $plan,
         string $object,
         ?string $value,
+        bool $identity = true,
     ): array {
         $property = $plan->assignment->property;
         $map = $plan->map;
@@ -96,13 +97,19 @@ final readonly class MappedStateRenderer
         $lines[] = '}';
         if ($value !== null) {
             array_push($lines, ...self::renderAssignment($scope, $plan->assignment, $object, $value));
-            if ($plan->verify) {
+            if ($plan->verify || !$identity) {
                 $actual = match (true) {
                     $plan->rollbackGetter !== null => "{$object}->{$plan->rollbackGetter}()",
                     $map !== null => $this->renderIdentityRead($map, $object, $property),
                     default => $this->context->renderReflectionReadExpr($object, $property),
                 };
-                array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
+                if ($identity) {
+                    array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
+                } else {
+                    $lines[] = "if ({$actual} !== {$value}) {";
+                    $lines[] = "    throw new \\UnexpectedValueException('Assignment changes policy field {$property}');";
+                    $lines[] = '}';
+                }
             }
         }
         return $lines;

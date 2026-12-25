@@ -5,6 +5,7 @@ namespace Archetype\Database;
 
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlParameters;
 use PDO;
 use PDOException;
@@ -276,7 +277,8 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $this->transactionManager?->assertUsable();
         try {
             if ($select && ($bindValues === null || $bindValues === [])) {
-                $stmt = $this->connection->query($query);
+                $sql = $this->sqlForPdo($query, $this->getDriverName(), direct: true);
+                $stmt = $this->connection->query($sql);
                 if ($stmt === false) {
                     throw new \RuntimeException('Query failed to execute');
                 }
@@ -287,6 +289,20 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             $this->transactionManager?->recordStatementFailure($this->getDriverName(), $error);
             throw $error;
         }
+    }
+
+    // PDO_PGSQL scans for placeholders in query() as well as prepare().
+    // Keep the original SQL for logging and statement cache keys.
+    private function sqlForPdo(string $sql, ?string $driver, bool $direct = false): string
+    {
+        if ($driver !== 'pgsql' || (!str_contains($sql, ':') && !str_contains($sql, '?'))) {
+            return $sql;
+        }
+        // With emulation, query() sends doubled operator question marks verbatim.
+        $unescape = $direct && str_contains($sql, '??')
+            && (bool)$this->connection->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+        $sql = SqlFragments::specializePostgresSql($sql, $unescape);
+        return SqlParameters::forPostgresPrepare($sql);
     }
 
     /** @param DbBindValues|null $bindValues */
@@ -365,14 +381,13 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             $this->statementCacheMisses++;
         }
 
-        $sql = $query;
         $bindings = [];
         $driver = $this->getDriverName();
         if ($driver === 'mysql' && substr_count($query, ':') > 1) {
             // Native MySQL prepares need a distinct name for each occurrence.
             ['sql' => $sql, 'bindings' => $bindings] = SqlParameters::planNamedPlaceholders($query);
-        } elseif ($driver === 'pgsql') {
-            $sql = SqlParameters::forPostgresPrepare($query);
+        } else {
+            $sql = $this->sqlForPdo($query, $driver);
         }
         $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {

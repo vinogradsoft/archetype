@@ -115,6 +115,7 @@ final class MapperValidator
         }
         $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
         $this->validateResultMaps($linked);
+        $policies->validateGraphColumns($linked);
     }
 
     /** Without a signature, bare names are arguments and a bulk item is not the collection itself. */
@@ -255,20 +256,28 @@ final class MapperValidator
     /** @param MapColumns<ResultMapIr>|MapColumns<WriteMapIr> $columns */
     private function validateColumns(MapColumns $columns): void
     {
-        if (count($columns->properties) === count($columns->byPath)) {
-            return;
-        }
-        $seen = [];
-        foreach ($columns->byPath as $path => $name) {
-            if (isset($seen[$name])) {
-                $id = $columns->map->getId();
-                $write = $columns->map instanceof WriteMapIr;
-                $property = $columns->root($path);
-                $context = $write ? "Duplicate writeMap column '{$name}'" : "Duplicate column '{$name}' in resultMap '{$id}'";
-                throw (new MappingException("{$context} ({$id}.{$path})"))
-                    ->inDefinition($write ? 'writeMap' : 'resultMap', $id, property: $property);
+        if (count($columns->properties) !== count($columns->byPath)) {
+            $seen = [];
+            foreach ($columns->byPath as $path => $name) {
+                if (isset($seen[$name])) {
+                    $id = $columns->map->getId();
+                    $write = $columns->map instanceof WriteMapIr;
+                    $property = $columns->root($path);
+                    $context = $write ? "Duplicate writeMap column '{$name}'" : "Duplicate column '{$name}' in resultMap '{$id}'";
+                    throw (new MappingException("{$context} ({$id}.{$path})"))
+                        ->inDefinition($write ? 'writeMap' : 'resultMap', $id, property: $property);
+                }
+                $seen[$name] = true;
             }
-            $seen[$name] = true;
+        }
+        foreach ($columns->policyPaths as $name => $paths) {
+            if (isset($paths[1])) {
+                $id = $columns->map->getId();
+                $kind = $columns->map instanceof WriteMapIr ? 'writeMap' : 'resultMap';
+                throw (new MappingException(
+                    "Duplicate policy column '{$name}' in {$kind} '{$id}' for '{$paths[0]}' and '{$paths[1]}'"
+                ))->inDefinition($kind, $id, property: $columns->root($paths[1]));
+            }
         }
     }
 

@@ -81,7 +81,7 @@ final class HydrationPlanner
             || !$class->isInstantiable() || $class->getConstructor() !== null);
         $bindHydrator = $columns !== null && ($class === null || MappedProperty::bindingScope($class) !== null);
         $parameters = array_flip($constructor ?? []);
-        $customInitialization = $constructor !== null;
+        $customWrite = false;
         $properties = $paths = [];
         $fields = $map->getFields();
         foreach ([...$fields, ...$embedded] as $member) {
@@ -90,7 +90,7 @@ final class HydrationPlanner
             $slot = $class === null ? null : MappedProperty::find($class, $property);
             $owner = $slot?->getDeclaringClass()->getName();
             $write = PropertyAccessPlanner::field($mapper, $map, $property);
-            $customInitialization = $customInitialization || $write->setter !== null || $slot?->hasHooks() || $slot === null;
+            $customWrite = $customWrite || $write->setter !== null || $slot?->hasHooks() || $slot === null;
             $privateParent = $write->setter === null && $owner !== $class?->getName()
                 && ($slot?->isPrivate() || $slot?->isPrivateSet());
             $position = $parameters[$property] ?? null;
@@ -130,7 +130,7 @@ final class HydrationPlanner
         }
         $aliases = $columns?->names() ?? array_map(static fn(FieldMapIr $field): string => $field->getColumn(), $fields);
         $initial = [];
-        if ($customInitialization && $columns !== null && $build && $class !== null) {
+        if (($customWrite || $constructor !== null) && $columns !== null && ($build || $hydrateExisting) && $class !== null) {
             // Plain hydration leaves all other slots at their PHP defaults. A constructor or
             // setter may establish different initial values before the application sees the object.
             do {
@@ -143,9 +143,14 @@ final class HydrationPlanner
                 $class = $class->getParentClass();
             } while ($class !== false);
         }
+        // On reuse a setter can also touch a mapped property skipped because it was read earlier.
+        // The constructor never runs on this path.
+        $completion = $customWrite && $hydrateExisting && $map instanceof ResultMapIr
+            ? array_values(array_diff(array_keys($initial + $properties), $map->getIdProperties()))
+            : [];
         return new HydrationPlan(
             $map, $embedded, $aliases, $constructor, $allocateWithReflection, $bindHydrator, $properties, $paths,
-            array_keys($initial),
+            array_keys($initial), $completion,
         );
     }
 

@@ -125,8 +125,7 @@ final class QueryInterpolation
         if ($mode !== 'raw') {
             throw new \RuntimeException("Unsupported text substitution mode: {$mode}");
         }
-        if ((str_contains($value, ':') || str_contains($value, '?')
-            || (($dialect === 'sqlite' || $dialect === 'portable') && SqlLexicalRules::mayHaveSqliteParameters($value)))
+        if ((str_contains($value, ':') || str_contains($value, '?') || SqlLexicalRules::mayHaveParameterPrefix($value, $dialect))
             && SqlLexer::scan($value, SqlScan::RawParameters, $dialect)->valid()) {
             throw new \RuntimeException('Use BindableQuery for a text substitution with SQL parameters');
         }

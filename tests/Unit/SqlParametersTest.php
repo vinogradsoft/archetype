@@ -88,7 +88,7 @@ final class SqlParametersTest extends TestCase
     {
         $sql = SqlParameters::replaceParamKeys(
             "SELECT \$\$ :item.id \$\$ AS a, \$tag\$ :item.id \$tag\$ AS b, :item.id AS c",
-            ['item.id' => 'item__id']
+            ['item.id' => 'item__id'], 'standard'
         );
 
         $this->assertSame(
@@ -114,7 +114,7 @@ final class SqlParametersTest extends TestCase
     public function testNamedPlaceholderPlanIgnoresLiteralsCommentsAndCasts(): void
     {
         $sql = <<<'SQL'
-SELECT ':id', ":id", `:id`, $$:id$$, $tag$:id$tag$, :id::id, /* :id */ 1 -- :id
+SELECT ':id', ":id", `:id`, $price, cost$usd, :id::id, /* :id */ 1 -- :id
 # :id
 SQL;
         self::assertSame(['sql' => $sql, 'bindings' => []], SqlParameters::planNamedPlaceholders($sql));

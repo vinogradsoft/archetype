@@ -103,8 +103,8 @@ final class MemcachedMetaClientTest extends TestCase
     public function testUnlockPreservesUnsignedCasAndNeverDeletesAReplacement(): void
     {
         [$client, $peer] = $this->connected("VA 7 f0 c18446744073709551615\r\n1:owner\r\nEX\r\nEN\r\n");
-        $key = (new RegionKeySpace('entity', 'users'))->lockKey('1', 'item');
-        $region = new MemcachedConcurrentRegion($client, 'users', 'entity');
+        $key = (new RegionKeySpace('entity', 'users', 'test'))->lockKey('1', 'item');
+        $region = new MemcachedConcurrentRegion($client, 'users', 'entity', 'test');
         $region->unlock('item', new Lock('1:owner'));
         self::assertNull($client->get('next'));
         self::assertSame("mg {$key} v f c\r\n", fgets($peer));
@@ -115,7 +115,7 @@ final class MemcachedMetaClientTest extends TestCase
     public function testUnlockSkipsTheDeleteForAnotherOwner(): void
     {
         [$client, $peer] = $this->connected("VA 7 f0 c41\r\n1:other\r\nEN\r\n");
-        (new MemcachedConcurrentRegion($client, 'users', 'entity'))->unlock('item', new Lock('1:owner'));
+        (new MemcachedConcurrentRegion($client, 'users', 'entity', 'test'))->unlock('item', new Lock('1:owner'));
         self::assertNull($client->get('next'));
         self::assertStringStartsWith('mg ', fgets($peer));
         self::assertSame("mg next v f c\r\n", fgets($peer));
@@ -161,7 +161,7 @@ final class MemcachedMetaClientTest extends TestCase
     public function testRegionsRefuseForeignFlagsBeforeUsingTheValue(string $prefix, bool $unlock): void
     {
         [$client, $peer] = $this->connected($prefix . "VA 1 f2 c6\r\n7\r\n");
-        $region = new MemcachedConcurrentRegion($client, 'users', 'entity');
+        $region = new MemcachedConcurrentRegion($client, 'users', 'entity', 'test');
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Memcached');
         if ($unlock) {

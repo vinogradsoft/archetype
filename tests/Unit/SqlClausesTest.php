@@ -166,7 +166,7 @@ SELECT /*+ hint */ 'a; b', $$word;$$ FROM users
 SQL;
         self::assertSame(
             $body . "  /* ; */ -- tail;\nWHERE active = 1",
-            SqlClauses::appendWhereClause($body . '; /* ; */ -- tail;', 'active = 1')
+            SqlClauses::appendWhereClause($body . '; /* ; */ -- tail;', 'active = 1', 'standard')
         );
         self::assertSame("WHERE /* one */ label = '/* text */' /* two */", SqlFragments::applyWhere("/* one */ AND label = '/* text */' /* two */"));
         self::assertSame('/*! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*! SQL_NO_CACHE */'));

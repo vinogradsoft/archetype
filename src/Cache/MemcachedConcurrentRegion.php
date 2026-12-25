@@ -9,7 +9,7 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
         MemcachedMetaClient $memcached,
         string $name,
         string $kind,
-        string $namespace = 'archetype:l2',
+        string $namespace,
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
         private readonly int $lockRetryDelayUs = 1000

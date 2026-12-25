@@ -97,6 +97,8 @@ An explicit file always goes to the XML parser, whatever its extension. For an a
 
 Specify `--out` to keep generated files separate from the input. Without it, the default is `src/` under the Composer project root. When a mapping defines named profiles, select the SQL profile with `--profile` and the relation profile with `--fetch-profile`.
 
+The compiler checks each directory and file name in the final relative path, including paths added through `GeneratedFiles::add()`. The same [Windows naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file) apply on all build hosts. For example, PSR-0 turns `Page_NUL` into `Page/NUL.php`. The device name is reserved with or without an extension, in any letter case. `Company` and `Console` are valid. Custom paths must also avoid forbidden characters and trailing periods or spaces. A rejected path stops the build before publication. Rename the offending generated type or namespace and regenerate. External mapped types, SQL names and property names are unaffected unless they determine a generated path.
+
 ### XML include size
 
 Compilation uses `ARCHETYPE_MAPPER_MAX_XML_BYTES` separately for the sum of expanded `<include>` contents across the statements of one mapper input, including profile variants. Each use counts the decoded text (including whitespace and CDATA), dynamic element names, attribute names and values, and the contents of nested references. XML comments and the reference markup itself cost zero. The compiler checks each top-level dynamic instruction in unused fragments separately.
@@ -123,7 +125,7 @@ Use `upsert="pg"` for the generated `ON CONFLICT` form on PostgreSQL and SQLite,
 
 ### Removing obsolete classes on rebuild
 
-By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes parse the generated PHP and check destinations before writing, skip unchanged files and roll back failed replacements.
+By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes parse the generated PHP and check destinations before writing, skip unchanged files and attempt to restore previous files on failure.
 
 To remove obsolete classes when you rename a mapper or disable a module, start with a fresh, dedicated directory outside the inputs. Pass **all active inputs together** on every managed build. For example, to disable an alerts module after the first build, run
 
@@ -139,9 +141,28 @@ If you call `AggregateOrder::apply()`, check its class name with `--dry-run --li
 
 For inputs containing PHP, make sure all PHP files parse and Composer can load each interface with attributes. A managed build checks this even during a dry run, so a missing autoload entry cannot silently remove generated classes.
 
-Readers can see intermediate states across files. For live applications, build a separate release and switch after success. If `.archetype-codegen.tmp` remains after an interruption, check for another writer. Preserve the directory for inspection, including the original paths under `old/`, and rebuild in a fresh location.
+### Publishing to a trusted directory
 
-`codegen` and `xml:merge` preserve the existing file permission bits on replacement, including the manifest and any XML merge report. If installation fails, each command tries to restore every backup. `Incomplete rollback` (exit `30`) lists outstanding paths and their backups. Check those files before retrying. `Published files but ...` means installation succeeded and cleanup failed. In either case, keep the staging directory until you have accounted for its contents.
+Use a local build directory controlled by trusted processes for `codegen` and `xml:merge`. Protect **all parents**, including the parent of a root that does not exist yet, subdirectories, staging files, backups and the directory of `--report-out`. Keep them protected through rollback and cleanup. Other users and unrelated processes must be unable to replace entries or edit the files. Checking input mappings does not establish control over these destinations. Use separate trees for independent jobs.
+
+- **Linux.** A private directory such as a freshly allocated `0700` workspace under a properly protected temporary directory works. Check ownership, effective permissions and inherited ACLs before starting. Existing files, including manifests and reports, keep their `0777` permission bits on replacement. Set the service umask for new files.
+- **Windows.** Restrict creation, modification, deletion and renaming through [directory and file ACLs](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights). Check inheritance on staging and report directories. [PHP mode bits](https://www.php.net/manual/en/function.stat.php) cannot describe or copy these ACLs. The destination of a [replacement](https://www.php.net/manual/en/function.rename.php) must be writable. Open handles can prevent the operation.
+
+The publisher checks resolved paths and the directory and file identities reported by PHP. It rejects linked output roots, verifies regular files with one link and checks contents before moving or deleting them. It stops affected operations if it detects a change. **A path check and the following operation are separate.** On either platform a process allowed to change a parent between them can redirect an operation (TOCTOU). Use a protected workspace even for a report alone.
+
+Concurrent first builds can create the same root. A writer acquires its staging directory exclusively, `.archetype-codegen.tmp` or `.archetype-xml-merge.tmp`. A competing writer of the same kind can finish in sequence or fail with code `30`. A dry run makes no reservation and creates nothing. The plan holds while the tree stays unchanged. Readers can see intermediate states across files. Build a separate release and switch only after success.
+
+**Recovery.** Code `2` covers invalid or unexpected destinations. Code `30` covers I/O failures and busy work areas. Before retrying, check for active writers. Keep outstanding files and match them against the messages and manifests.
+
+- Before commit, the publisher tries to restore each verified backup to a vacant path. `Incomplete rollback` (code `30`) lists outstanding paths and backups. PHP originals are under `.archetype-codegen.tmp/old/`. XML originals are under `.archetype-xml-merge.tmp/old-N`. Leave changed or unverified files for inspection.
+- `Published files but ...` (code `30`) means installation succeeded and cleanup failed. Check the new set and the listed leftovers. Do not restore old files over it.
+
+After an interruption, preserve the work areas. Rebuild with the same options and all active inputs in fresh directories. For an application using just `mappers`, run the applicable command below. Moving to a trusted workspace requires no change to generated PHP or the manifest format.
+
+```sh
+php vendor/bin/archetype codegen --in mappers --managed --out var/recovery/php
+php vendor/bin/archetype xml:merge --in mappers --strict --out var/recovery/xml --report-out var/recovery/reports/merge.json
+```
 
 ## Explain a mapper statement
 
@@ -184,7 +205,9 @@ Use a new directory separate from all input trees for the first export. Rerun th
 
 Changing a `select` to an `update` is a conflict even across profiles. With `--strict`, a conflict leaves the previous XML in place and returns exit code 2. Add `--report-out var/merge-report.json` to keep the conflict details, including an empty `merged.writtenFiles` list. Always wait for a successful exit before using the export.
 
-The JSON report is staged next to its destination and replaced last. If that replacement fails, the previous report stays in place and the tool attempts to restore the XML export. Keep any backups under `.archetype-xml-merge.tmp` and [check the recovery messages](#removing-obsolete-classes-on-rebuild).
+When publishing XML and JSON together, `xml:merge` checks the report path up front. It reads the previous XML manifest and report state while holding the same XML lock, even if `--report-out` is outside `--out`. If another export finishes before this command takes the lock, the command builds on that completed export. A busy lock returns `30`. If the report unexpectedly appears or changes after planning, the command refuses to replace it and returns `2` after a successful rollback.
+
+For just the JSON report, omit `--out`. Its directory may be on a different filesystem. Choose a dedicated file outside the inputs and the publishers' work areas. Keep each export and its own staging area on the same filesystem. The command exclusively creates `.archetype-report-<hash>` next to the report, checks the previous destination and replaces it last. A failed replacement leaves the previous report in place and triggers an attempt to restore the XML and manifest. A leftover temporary file blocks another writer of that report. Follow the [directory and recovery rules](#publishing-to-a-trusted-directory) before retrying.
 
 For a hybrid mapper, the path in `#[Mapper(xml: ...)]` is relative to the `--in` directory where the generator found the PHP interface. Later inputs can override its XML. The generator merges the XML first and then adds the statements declared in PHP. A result map can therefore set `update="changeTemperature"` when `changeTemperature()` carries `#[Update]` in the interface. Declare each statement once. The XML export alone contains no PHP attributes.
 
@@ -370,6 +393,7 @@ For `seed`, omitting `--pattern` selects `*.sql`. An explicit `--pattern=0` matc
 
 - To see which [fixture files](../ru/reference/schema-tools.md#как-загрузить-тестовую-строку) the loader found, run `php vendor/bin/archetype seed --in var/schema/fixtures --dry-run`. Removing `--dry-run` executes the SQL. Use `--truncate` only with a disposable database. See [which tables are cleared](#which-tables-are-cleared).
 - To see the available cache names, run `php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list`. The [cache example](../ru/reference/l2-cache-ops.md) supplies the PHP file that returns the application's `L2CacheRuntime`. The command also accepts a single `L2CacheApi`.
+- For shared query eviction use the same account, namespace and [revision files](runtime.md#share-query-results-across-processes) as the application. An unsafe journal makes eviction exit with code `1` without a success report. Check earlier actions separately. Evictions do not form a transaction.
 - Omitting `--mapper` selects all caches. An explicit blank mapper or eviction target stops the command before eviction. Numeric names such as `--mapper=0` and `--evict-query-region=0` are strings. Repeated names select a target once. In `--json` output, read `summary.regions` as an object keyed by region name. A single region named `"0"` keeps that key. An empty set is `{}`.
 
 Only run application autoloaders, cache bootstraps and migration hooks you trust.

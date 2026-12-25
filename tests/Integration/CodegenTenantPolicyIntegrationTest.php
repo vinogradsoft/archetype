@@ -25,6 +25,72 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
+    public static function windowTargets(): iterable
+    {
+        yield 'auto' => [null];
+        yield 'fixed' => [SqlDialect::Sqlite];
+    }
+
+    /**
+     * @group security
+     * @dataProvider windowTargets
+     */
+    public function testWindowWordsKeepStaticAndDynamicPoliciesInsideTheStatement(?SqlDialect $dialect): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="Test\Generated\WindowPolicyTARGET" tenantColumn="tenant_id" tenantParam="org"
+                    globalFilter="enabled = #{flag}" softDeleteColumn="deleted_at">
+              <select id="total" resultType="array">
+                SELECT SUM(n) AS total FROM metrics AS over HAVING COUNT(*) > 0 LIMIT 1
+              </select>
+              <select id="conditional" resultType="array">
+                SELECT SUM(n) AS total FROM metrics AS over <if test="bounded">HAVING COUNT(*) > 0 LIMIT 1</if>
+              </select>
+              <select id="allRows" resultType="array" applyTenantScope="false" applyGlobalFilter="false" softDelete="false">
+                SELECT SUM(n) AS total FROM metrics AS over HAVING COUNT(*) > 0 LIMIT 1
+              </select>
+              <update id="copy">UPDATE metrics SET n = over RETURNING id</update>
+              <update id="change">UPDATE metrics SET n = #{delta} + over <if test="ids">RETURNING id</if></update>
+            </mapper>
+            XML;
+        $mapping = (new MappingCompiler())->compileXml(str_replace('TARGET', $dialect?->value ?? 'Auto', $xml), dialect: $dialect);
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE metrics (id INT, n INT, over INT, tenant_id INT, enabled INT, deleted_at INT)');
+        $db->insert('INSERT INTO metrics VALUES (1, 2, 7, 1, 1, NULL), (2, 8, 9, 2, 1, NULL),'
+            . ' (3, 5, 4, 1, 0, NULL), (4, 6, 3, 1, 1, 1)');
+        $head = 'SELECT SUM(n) AS total FROM metrics AS over';
+        $tail = ' HAVING COUNT(*) > 0 LIMIT 1';
+        $filtered = $head . ' WHERE tenant_id = :org AND enabled = :flag AND deleted_at IS NULL';
+        $expected = $db->select($filtered . $tail, ['org' => 1, 'flag' => 1]);
+        self::assertSame([['total' => 2]], $expected);
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+
+        self::assertSame([['total' => 21]], $access->allRows());
+        self::assertSame($expected, $access->total(org: 1, flag: 1));
+        self::assertSame($expected, $access->conditional(bounded: true, org: 1, flag: 1));
+        self::assertSame($expected, $access->conditional(bounded: false, org: 1, flag: 1));
+        self::assertSame([$head . $tail, $filtered . $tail, $filtered . $tail, $filtered], array_column($calls, 0));
+        for ($i = 1; $i <= 3; ++$i) {
+            self::assertEquals(['flag' => 1, 'org' => 1], $calls[$i][1]);
+        }
+        self::assertNull($mapping->statement('total')->sql->primary->deferred);
+        self::assertNotNull($mapping->statement('conditional')->sql->primary->deferred);
+        $access->copy(org: 1);
+        $access->change(delta: 2, org: 2, ids: true);
+        self::assertSame(['UPDATE metrics SET n = over WHERE tenant_id = :org RETURNING id', ['org' => 1]], $calls[4]);
+        self::assertSame(['UPDATE metrics SET n = :delta + over WHERE tenant_id = :org RETURNING id',
+            ['delta' => 2, 'org' => 2]], $calls[5]);
+        self::assertCount(6, $calls);
+        self::assertSame([7, 11, 4, 3], array_column($db->select('SELECT n FROM metrics ORDER BY id'), 'n'));
+    }
+
     /**
      * @group security
      * @dataProvider executableComments

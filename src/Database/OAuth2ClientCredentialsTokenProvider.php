@@ -22,8 +22,10 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
         private readonly array $extraForm = [],
         private readonly ?HttpSecurityValidator $endpointValidator = null,
         bool $includeErrorBodyInException = false,
+        private readonly int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     )
     {
+        HttpTransportResponse::requireLimit($maxResponseBytes);
         $this->includeErrorBodyInException = $includeErrorBodyInException;
     }
 
@@ -58,8 +60,11 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
                 ] + $this->extraForm,
                 5.0,
                 $ips,
+                $this->maxResponseBytes,
             );
+            $resp->assertWithinLimit($this->maxResponseBytes);
         } catch (\Throwable $e) {
+            HttpResponseTooLarge::rethrowIfPresent($e);
             $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $this->tokenUrl);
             throw new \RuntimeException("OAuth2 token request failed: {$safeMessage}", (int)$e->getCode(), $e);
         }

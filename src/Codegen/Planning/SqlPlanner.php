@@ -267,8 +267,10 @@ final class SqlPlanner
     ): string {
         $mode = $dialect->lexerMode();
         $sensitive = match ($mode) {
-            'standard' => static fn(string $part): bool => SqlLexer::nestedCommentOffset($part) !== null,
-            'mysql' => SqlLexicalRules::hasBackslashQuotes(...),
+            'standard' => static fn(string $part): bool =>
+                SqlLexicalRules::mayHaveDollarQuote($part) || SqlLexer::nestedCommentOffset($part) !== null,
+            'mysql' => static fn(string $part): bool =>
+                SqlLexicalRules::mayHaveDollarQuote($part) || SqlLexicalRules::hasBackslashQuotes($part),
             'sqlite' => SqlLexicalRules::variesOnSqlite(...),
         };
         if ($sensitive($sql) || ($deferred?->predicate !== null && $sensitive($deferred->predicate))) {

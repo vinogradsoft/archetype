@@ -5,6 +5,7 @@ namespace Archetype\Schema;
 
 use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlScan;
 
 /**
@@ -359,14 +360,17 @@ final class SchemaSqlGenerator
         $code = '';
         $start = 0;
         foreach (SqlLexer::scan($value, SqlScan::Statement, $mode) as $offset => $span) {
-            if ($span === SqlLexer::AMBIGUOUS || $span[0] === '#'
-                || ($driver === 'mysql' && $span[0] === '$')) {
+            if ($span === SqlLexer::AMBIGUOUS || $span[0] === '#') {
                 return null;
             }
             $code .= substr($value, $start, $offset - $start) . ' ';
             $start = $offset + strlen($span);
         }
         $code .= substr($value, $start);
+        // Snapshots accept a narrower DDL grammar than MySQL query identifiers.
+        if ($driver === 'mysql' && SqlLexicalRules::mayHaveDollarQuote($code)) {
+            return null;
+        }
 
         $outer = '';
         $stack = [];

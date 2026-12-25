@@ -21,23 +21,27 @@ final class SqlParameters
     }
 
     /**
-     * PDO_PGSQL can resume parameter numbering at the first inner closing marker.
-     * Hide only nested delimiters from the driver. Keep byte offsets and newlines.
+     * Match PDO_PGSQL's placeholder scan to PostgreSQL's string and comment
+     * boundaries for both query() and prepare(). Keep byte offsets intact.
      * @internal
      */
     public static function forPostgresPrepare(string $sql): string
     {
-        if (!SqlLexicalRules::mayNest($sql)) {
+        $hasCr = str_contains($sql, "\r");
+        $mayContinue = str_contains($sql, "\\'") && ($hasCr || str_contains($sql, "\n"));
+        $mayEndComment = $hasCr && str_contains($sql, '--');
+        if (!$mayContinue && !$mayEndComment && !SqlLexicalRules::mayNest($sql)) {
             return $sql;
         }
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, SqlScan::Fragments, 'standard') as $at => $span) {
-            if ($span[0] !== '/' || strpos($span, '/*', 2) === false) {
-                continue;
-            }
-            $out .= substr($sql, $start, $at - $start) . '/*'
-                . strtr(substr($span, 2, -2), ['/*' => '  ', '*/' => '  ']) . '*/';
+        foreach (SqlLexer::scan($sql, SqlScan::PostgresPrepare, 'standard') as $at => $span) {
+            $out .= substr($sql, $start, $at - $start) . match ($span[0]) {
+                "\r" => "\n",
+                // Consume pairs so only an odd final backslash escapes a quote.
+                "'" => strtr($span, ["\\\\" => "\\\\", "\\'" => "''"]),
+                default => '/*' . strtr(substr($span, 2, -2), ['/*' => '  ', '*/' => '  ']) . '*/',
+            };
             $start = $at + strlen($span);
         }
         return $start === 0 ? $sql : $out . substr($sql, $start);
@@ -140,6 +144,10 @@ final class SqlParameters
     ): string {
         if ($sql === '' || ($map === [] && !$requireBindings)) {
             return $sql;
+        }
+
+        if (!$requireBindings) {
+            SqlBoundaries::checkDollarSyntax($sql, $dialect, 'parameters');
         }
 
         // Compiler passes can rename a subset of the paths. Embedded SQL must

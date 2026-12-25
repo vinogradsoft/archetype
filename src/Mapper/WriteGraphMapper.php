@@ -11,6 +11,14 @@ namespace Archetype\Mapper;
  */
 interface WriteGraphMapper
 {
+    /**
+     * Concrete child types an owner's update can write, including nested cascades.
+     * A write is confirmed separately for each instance and field.
+     *
+     * @var array<string, list<string>>
+     */
+    public const array OWNED_UPDATES = [];
+
     /** Register the inserted object and its snapshot under the final ID. */
     public function insertGraph(object $entity): void;
 

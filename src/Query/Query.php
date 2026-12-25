@@ -306,7 +306,11 @@ final class Query implements BindableQuery
                 throw new \RuntimeException('Separate the positional parameter from adjacent text');
             }
             if ($value instanceof BindableQuery) {
-                $out .= QueryInterpolation::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings, $mode);
+                $nested = QueryInterpolation::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings, $mode);
+                if (str_ends_with($out, '$') && SqlLexer::parameterAtJoin($out, $nested, $mode) !== null) {
+                    throw new \RuntimeException('Separate the subquery parameter from adjacent text');
+                }
+                $out .= $nested;
             } else {
                 $key = $prefix . $paramIndex++;
                 $bindings[$key] = $value;

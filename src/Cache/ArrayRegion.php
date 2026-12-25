@@ -14,7 +14,7 @@ class ArrayRegion implements Region
         ArrayCacheStore $store,
         protected readonly string $name,
         string $kind,
-        string $namespace = 'archetype:l2'
+        string $namespace
     ) {
         $bucket = (new RegionKeySpace($kind, $name, $namespace))->entryPrefix();
         $store->values[$bucket] ??= [];

@@ -28,6 +28,8 @@ final readonly class CompiledDml extends CompiledStatement
     /** @var array<string, ParameterBinding> SQL names that can read a prepared object key again. */
     public array $keyInputs;
     public bool $checkRowCount;
+    /** A private graph helper must confirm the row before projecting the direct method's result. */
+    public bool $confirmGraphRow;
     public bool $captureBindings;
     public bool $invalidatesLookups;
     public ?string $helper;
@@ -75,7 +77,9 @@ final readonly class CompiledDml extends CompiledStatement
         $write = $statement->write;
         $this->bulkParam = $write->bulkParam;
         $this->captureBindings = $singleRow !== null || $direct->needsBindings;
-        $this->checkRowCount = $singleRow !== null || $direct->hasUpsertEffects
+        $this->confirmGraphRow = isset($graph->dmlHelpers[$this->id]) && $this->kind !== self::DELETE
+            && $statement->hasWriteContext();
+        $this->checkRowCount = $this->confirmGraphRow || $singleRow !== null || $direct->hasUpsertEffects
             || ($this->kind !== self::INSERT && !$direct->isEmpty());
         $this->invalidatesLookups = $singleRow === null && $direct->entityKeys === [] && $graph->invalidatesLookups;
         $this->helper = $graph->dmlHelpers[$this->id] ?? null;
@@ -102,7 +106,7 @@ final readonly class CompiledDml extends CompiledStatement
         $this->insertValues = $statement->insert->policyValues ?? [];
         $this->auditAssignments = $statement->update->auditAssignments ?? [];
         $required = [];
-        if ($this->kind === self::UPDATE && !in_array('fields', $this->parameterOrder, true)) {
+        if ($this->kind === self::UPDATE && !$statement->hasFieldMask()) {
             foreach ($bindings->inputs as $binding) {
                 if ($binding->read !== null && $this->signature?->parameterClass($binding->root) !== null) {
                     $required[$binding->root][$binding->read->property] = true;

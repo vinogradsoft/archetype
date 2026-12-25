@@ -45,6 +45,10 @@ Write each input as `#{name}` in XML and PHP attributes. For example, change `SE
 
 SQLite can silently read an unbound `@amount`, `$amount` or `#amount` as `NULL`. Write `SELECT #{amount} + #{tax}`. This check also applies in `auto` when SQLite is a possible target. A dollar sign inside a column name such as `price$usd` is part of the name. Keep the whole name in one fragment.
 
+SQLite treats `:amount`, `:::amount` and `:::::amount` as three distinct parameters. Binding the first leaves the other two unset. Use `#{amount}` in a mapper, `?` in positional query builder calls and `:amount` with a matching binding in a `BindableQuery`. Regenerate mappers to check existing templates. A `raw` substitution that creates `:::amount`, even across several fragments, fails before the client receives the SQL. The string literal `':::amount'` stays intact.
+
+The compiler distinguishes an outer clause from an inner window order in `SUM(n) OVER w … WINDOW w AS (ORDER BY id)`. It recognises case-sensitive PostgreSQL dollar tags, including `$метка$text$метка$`. In MySQL and MariaDB, a dollar sign can belong to an identifier. Quote such names for the target server. When composing complete SQL manually, supply the dialect if the same text could have different boundaries. Regenerate the mapper classes after upgrading so that both static filters and dynamic statements use the new boundaries.
+
 If the SQL uses session variables or `#comment` in MySQL or MariaDB, [select the target](cli.md#targeting-one-database) with `--dialect mysql` or `--dialect mariadb`. For PostgreSQL dollar-quoted strings such as `$tag$value$tag$`, use `--dialect pg`. SQLite can read the entire string as a single parameter. An explicit `upsert="mysql"` already limits the insert syntax to MySQL and MariaDB.
 
 For driver names such as `:1`, choose a valid mapper input such as `#{value}`. PostgreSQL array slices such as `a[1:2]` remain valid. A `trim` override cannot remove the colon of a compiled parameter or a property from its path.
@@ -57,9 +61,28 @@ This check also applies when a `raw` substitution supplies the suffix at runtime
 
 Mapper SQL rejects positional markers such as `?` and `?1`. Declare inputs with `#{name}`. For PostgreSQL casts such as `#{id}::int` and JSON operators select `--dialect pg`. Double a question mark in an operator for PDO, as in `payload ?? #{key}`. Question marks in strings and comments remain literal.
 
+PostgreSQL reserves `$1`, `$2` and higher numbers for parameter positions. A number can refer to a value already bound by PDO. Write `SELECT #{amount}::int` in a PostgreSQL mapper. Both `pg` and `auto` reject direct slots in XML and PHP attributes. Regenerate mappers after upgrading to check the templates and update their dynamic branches.
+
+Each trusted `raw` value must be free of active parameters. The generated method also checks the assembled SQL. With `parts = ['$', '1', '0']`, both `price<foreach collection="parts">${item}</foreach>` and `<foreach collection="parts" open="price">${item}</foreach>` form the identifier `price$10`. If the prefix disappears and the expression becomes `$10`, the method fails before calling the client. A single `raw` value of `$10` fails on its own.
+
+The compiler checks each literal SQL fragment for direct parameters before checking joins. A branch containing only `$10` fails this check. To switch between two columns, put the complete names in the branches, for example `<choose><when test="wide">price$10</when><otherwise>price</otherwise></choose>`.
+
+With `--dialect pg`, `$tag$cost $1$tag$` is a string. PostgreSQL also continues an escape string across a line break, even after a line comment. The following query returns `cost '$10'` with no parameters. Keep the line break between the two parts.
+
+```sql
+SELECT E'cost ' -- currency
+'\'$10\'' AS label
+```
+
+Change the second line to `'\'$10 :rate ?\'' AS label` to return `cost '$10 :rate ?'`. Keep the question mark single inside the string. With `PdoClient`, the value stays the same when an optional `WHERE` clause supplies the only binding or when that clause is absent. This also applies to streamed rows.
+
+Keep the operator spelling `payload ?? 'key'` even with emulated prepares and no bindings. Inside a dollar-quoted string, `$$??$$` returns two question marks and `$$--$$` returns two hyphens. The PostgreSQL compiler and client can use an equivalent escape string so PDO still sees the next binding.
+
 Use `textSubstitution="identifier"` for a name like `u.email`, a list of names, a projection like `u.email AS address, id` or a sort like `created_at DESC NULLS LAST, id`. Pass a string or a flat array of strings or `Stringable` values. The combined list must be nonempty and at most 8192 bytes. Each name segment starts with an ASCII letter or underscore and continues with letters, digits or underscores. The validator rejects SQL operators and clause keywords, function calls, quoted names, literals and wildcards. Keep expressions such as `lower(email)` in the SQL template or a `<choose>` branch.
 
 Bare values such as `USER`, `CURRENT_ROLE` and `UTC_TIMESTAMP` are invalid. A qualified column such as `u.user` is valid. When substitutions touch each other or literal name characters, the mapper also checks the resulting word before executing SQL.
+
+The portable name rules reject `OVER`, `WINDOW` and `LOCK` in every segment and alias, regardless of case. Qualify `ignore`, `low_priority` and `only` with a table name to distinguish them from write modifiers. For an existing column called `over`, put a quoted expression such as `s."over" AS sample` in fixed PostgreSQL or SQLite SQL. Choose between trusted expressions with `<choose>`. The quoted output label of a projection and the property in `#{scope.union}` use their own rules. The name check covers the grammar used by Archetype. Database servers can reserve additional names.
 
 Map external choices to application-defined fragments before passing them to the mapper. For example, `SqlIdentifiers::identifierFromAllowlist($sort, ['recent' => 'created_at DESC, id', 'name' => 'name, id'])` accepts only those two keys. In `Archetype\Sql\SqlIdentifiers`, `identifier()` checks one name, `identifierList()` checks names without modifiers, `selectList()` permits `AS` and `orderBy()` permits sort directions and null placement. Criteria, projection and keyset pagination `column` attributes require a single name. Only `<count name="total" column="*"/>` permits the wildcard for `COUNT(*)`. A syntactically valid name still needs application permission.
 
@@ -72,6 +95,8 @@ With `--dialect pg`, `SELECT 5 /* a /* b */ #{ghost} */ + #{n}` takes just `n`. 
 ## Build a query in PHP
 
 Use `Query::select()` or `Query::raw()` for SQL that the application assembles outside the mapper. Supply one value or `BindableQuery` per `?` in `where()`, `having()` or `raw()`. Keep the projection, sources, joins and sort and group keys free of parameters. Choose those fragments from trusted application code.
+
+For PostgreSQL use `Query::raw('SELECT ?::int', [7], SqlDialect::PgSql)`. A custom `BindableQuery` can return `SELECT :n::int + :n` with `['n' => 7]`. An active `$1` is invalid in both forms, including when the dialect is unknown. If a condition fails validation, the builder retains its previous clauses, bindings and parameter numbering.
 
 ```php
 use Archetype\Query\Query;
@@ -226,6 +251,12 @@ For a managed single-row write, the mapper checks a prepared ID or collection ow
 Regenerate the mapper and data access classes together. Check `inputs` in [`explain --json`](cli.md#explain-a-mapper-statement) for the argument type, resolved property and conversion.
 
 ## Filter rows for each organisation
+
+Direct calls bind the tenant and audit actor supplied by the application. For generated graph calls, [set them on the session](runtime.md#set-the-tenant-and-author-for-graph-writes) before scheduling a write. An active policy argument takes precedence over a matching field or write column. Keep the tenant column out of update assignments, including conditional SET branches.
+
+Each configured `tenantColumn`, `auditCreatedByColumn` or `auditUpdatedByColumn` can identify only one property in a `resultMap` or `writeMap`. The compiler drops the table qualifier from the policy name and ignores ASCII case when matching it against the complete mapped name, including any embedded prefix. It checks each map even during partial validation. The result map and the write maps used for the same object must agree on that property. Give the tenant, creator and editor separate properties.
+
+For example, with `auditCreatedByColumn="docs.created_by"`, mapping `created_by` to `creator` and `CREATED_BY` to `copy` is ambiguous. Remove the duplicate or select the extra value as `creator_copy` and use that exact alias for `copy`. To read `created_by AS author_id`, map `author_id` to `creator` in the result map and `created_by` to `creator` in the write map. Row keys are always literal. Aliases unrelated to a configured policy can still differ only in case. Regenerate the mapper after correcting the mapping.
 
 Suppose the stations table also has `org_id`, `active` and `deleted_at` columns. Set `tenantColumn="org_id"`, `tenantParam="orgId"`, `globalFilter="active = 1"` and `softDeleteColumn="deleted_at"` on the mapper. Pass the organisation ID to each scoped method.
 
@@ -573,6 +604,8 @@ $written = GenerationPublisher::publish($output, $baseDir)->paths;
 ```
 
 `generate()` returns [`GeneratedFiles`](../../src/Codegen/Generator/GeneratedFiles.php) in memory. Use `all()` to read the PHP source by relative path. To migrate from `$generator->write($mapping, $baseDir)`, generate once and pass the result to [`GenerationPublisher::publish()`](../../src/Codegen/Output/GenerationPublisher.php). The preview is optional. Both calls check PHP syntax. The returned `paths` include unchanged files.
+
+Use a [trusted local directory and protected parents](cli.md#publishing-to-a-trusted-directory) throughout publication, rollback and cleanup. To remove obsolete classes, pass the complete list of source paths as `managedInputs` to both calls. The preview creates nothing and holds no lock between calls. If `Archetype\Codegen\Output\OutputException` is thrown, inspect its `messages` for every affected path. The files may already be installed if only cleanup failed. These checks run during the build. The generated mapper uses the same direct PHP.
 
 For custom output, replace `writeFiles()` with `$output = new \Archetype\Codegen\Generator\GeneratedFiles()`, call `$output->add($source, $phpByPath)` separately for each source, then publish the set once. Combining the arrays first can hide duplicate paths. Use [`codegen`](cli.md) for merged XML, attributes across multiple inputs and aggregate ordering.
 

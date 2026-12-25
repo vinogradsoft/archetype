@@ -80,7 +80,7 @@ XML);
 SQL;
         self::assertSame(
             "SELECT category AS \"category\", {$quoted} FROM sales -- /*projection*/",
-            $select->apply("SELECT /*projection*/, {$quoted} FROM sales -- /*projection*/")
+            $select->apply("SELECT /*projection*/, {$quoted} FROM sales -- /*projection*/", 'standard')
         );
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('groupBy placeholder not found');

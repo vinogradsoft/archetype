@@ -8,9 +8,7 @@ use Archetype\Util\LocalPath;
 /** @internal Filesystem checks shared by the dry run and publication. */
 final readonly class OutputDirectory
 {
-    public const string MANIFEST = '.archetype-codegen.json';
-    public const string STAGING = '.archetype-codegen.tmp';
-
+    public PublicationPaths $paths;
     public string $root;
     public string $stage;
     public string $manifest;
@@ -19,20 +17,15 @@ final readonly class OutputDirectory
     /** @param list<string>|null $managedInputs null for additive writes */
     public function __construct(string $directory, ?array $managedInputs = null)
     {
-        clearstatcache(true);
+        $this->paths = new PublicationPaths();
         $this->managed = $managedInputs !== null;
         $this->root = LocalPath::directoryEntry($directory);
-        if (!LocalPath::isLocal($this->root) || !LocalPath::isLocal($directory) || str_contains($directory, '://')
-            || is_link($this->root)
-        ) {
-            throw new OutputException("Unsafe codegen output directory: {$directory}");
-        }
-        $this->stage = $this->path(self::STAGING);
-        $this->manifest = $this->path(self::MANIFEST);
-        if (self::exists($this->stage)) {
+        $resolved = $this->resolveDirectory($directory);
+        $this->stage = $this->path(PublicationPaths::CODEGEN_STAGE);
+        $this->manifest = $this->path(PublicationPaths::CODEGEN_MANIFEST);
+        if (PublicationPaths::exists($this->stage)) {
             throw new OutputException("Active or unfinished codegen publication: {$this->stage}", io: true);
         }
-        $resolved = $this->resolveDirectory();
         if ($managedInputs !== null) {
             foreach ($managedInputs as $input) {
                 $source = LocalPath::resolve($input);
@@ -48,47 +41,6 @@ final readonly class OutputDirectory
         return $this->root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
     }
 
-    public static function exists(string $path): bool
-    {
-        return file_exists($path) || is_link($path);
-    }
-
-    public static function removeIfEmpty(string $path): bool
-    {
-        try {
-            return @rmdir($path);
-        } catch (\Throwable) {
-            // An error handler may throw for a nonempty backup directory during rollback.
-            return false;
-        }
-    }
-
-    public static function isRegularFile(string $path): bool
-    {
-        $stat = @lstat($path);
-        return $stat !== false && $stat['nlink'] === 1 && !is_link($path) && is_file($path);
-    }
-
-    public static function checkFile(string $path): void
-    {
-        if (!self::isRegularFile($path)) {
-            throw new OutputException("Expected a regular, unlinked output file: {$path}");
-        }
-        if (!is_readable($path)) {
-            throw new OutputException("Cannot read output file: {$path}", io: true);
-        }
-    }
-
-    public static function hash(string $path): string
-    {
-        self::checkFile($path);
-        $hash = @hash_file('sha256', $path);
-        if ($hash === false) {
-            throw new OutputException("Cannot read output file: {$path}", io: true);
-        }
-        return $hash;
-    }
-
     /** @param array<string,string> $files Normalized relative paths from GeneratedFiles. */
     public function checkDestinations(array $files): void
     {
@@ -97,10 +49,7 @@ final readonly class OutputDirectory
         foreach ($files as $relative => $_) {
             $parent = '';
             $parts = explode('/', $relative);
-            $first = strtolower($parts[0]);
-            if ($first === self::MANIFEST || $first === self::STAGING) {
-                throw new OutputException("Reserved codegen path: {$relative}");
-            }
+            PublicationPaths::checkDestination($relative);
             array_pop($parts);
             foreach ($parts as $part) {
                 $parent = $parent === '' ? $part : $parent . '/' . $part;
@@ -109,10 +58,13 @@ final readonly class OutputDirectory
                 }
                 $dir = $this->path($parent);
                 if (isset($names[strtolower($parent)]) || is_link($dir) || (file_exists($dir) && !is_dir($dir))
-                    || self::exists($dir . DIRECTORY_SEPARATOR . self::MANIFEST)
-                    || self::exists($dir . DIRECTORY_SEPARATOR . self::STAGING)
+                    || PublicationPaths::exists($dir . DIRECTORY_SEPARATOR . PublicationPaths::CODEGEN_MANIFEST)
+                    || PublicationPaths::exists($dir . DIRECTORY_SEPARATOR . PublicationPaths::CODEGEN_STAGE)
                 ) {
                     throw new OutputException("Unsafe output subdirectory: {$dir}");
+                }
+                if (is_dir($dir)) {
+                    $this->paths->observe($dir);
                 }
                 $checked[$parent] = true;
             }
@@ -120,29 +72,15 @@ final readonly class OutputDirectory
     }
 
     /** Canonicalize the existing prefix without creating anything during a dry run. */
-    private function resolveDirectory(): string
+    private function resolveDirectory(string $directory): string
     {
-        $dir = $this->root;
-        $suffix = '';
-        while (!self::exists($dir)) {
-            $part = basename($dir);
-            if ($part === '..' || $part === '.' || $part === '' || dirname($dir) === $dir) {
-                throw new OutputException("Ambiguous output directory: {$dir}");
-            }
-            $suffix = DIRECTORY_SEPARATOR . $part . $suffix;
-            $dir = dirname($dir);
-        }
-        $resolved = LocalPath::resolve($dir);
-        if ($resolved === false || !is_dir($dir)) {
-            throw new OutputException("Expected an output directory: {$dir}");
-        }
-        $root = rtrim($resolved, DIRECTORY_SEPARATOR) . $suffix;
+        $root = $this->paths->select($directory);
         if ($root === '' || dirname($root) === $root) {
-            throw new OutputException("Unsafe codegen output directory: {$dir}");
+            throw new OutputException("Unsafe codegen output directory: {$this->root}");
         }
         for ($parent = dirname($root); $parent !== dirname($parent); $parent = dirname($parent)) {
-            if (self::exists($parent . DIRECTORY_SEPARATOR . self::MANIFEST)
-                || self::exists($parent . DIRECTORY_SEPARATOR . self::STAGING)
+            if (PublicationPaths::exists($parent . DIRECTORY_SEPARATOR . PublicationPaths::CODEGEN_MANIFEST)
+                || PublicationPaths::exists($parent . DIRECTORY_SEPARATOR . PublicationPaths::CODEGEN_STAGE)
             ) {
                 throw new OutputException("Output inside another codegen publication: {$parent}");
             }

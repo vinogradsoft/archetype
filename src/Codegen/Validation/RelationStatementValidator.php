@@ -307,6 +307,9 @@ final class RelationStatementValidator
         $write = $linked->writeFor($statement->id, $owner);
         try {
             foreach ($this->ownerArgumentPaths($statement) as $param) {
+                if ($param === $statement->tenantParam || $param === $statement->write?->auditActorParam) {
+                    continue;
+                }
                 [$root, $property] = PropertyPath::split($param, $context);
                 if (isset($objects[$root])) {
                     if ($objects[$root] !== $type) {

@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Database\NativeHttpTransport;
-use Archetype\Database\ObjectHttpTransportBridge;
 use PHPUnit\Framework\TestCase;
 
 /** @group security */
@@ -28,9 +27,10 @@ final class NativeHttpTransportDnsPinningTest extends TestCase
     public function testAddressListIsSpecificToOneRequest(string $uri, array $ips, string $entry): void
     {
         $calls = [];
-        $transport = new NativeHttpTransport(static function (string $target, array $options) use (&$calls): array {
+        $transport = new NativeHttpTransport(static function (string $target, array $options) use (&$calls): int {
             $calls[] = [$target, $options];
-            return ['statusCode' => 200, 'body' => '{}'];
+            $options[CURLOPT_WRITEFUNCTION](null, '{}');
+            return 200;
         });
         $transport->postJson($uri, [], '{}', 1.0, $ips);
         $transport->postForm($uri, [], ['grant_type' => 'client_credentials'], 1.0, $ips);
@@ -78,23 +78,5 @@ final class NativeHttpTransportDnsPinningTest extends TestCase
             }
         }
         self::assertSame(0, $calls);
-    }
-
-    public function testBridgeDoesNotSilentlyDropPinnedAddresses(): void
-    {
-        $legacy = new class {
-            public int $calls = 0;
-            public function post(): never { ++$this->calls; throw new \LogicException('Unexpected request'); }
-        };
-        $bridge = new ObjectHttpTransportBridge($legacy);
-        foreach (['postJson' => '{}', 'postForm' => []] as $method => $body) {
-            try {
-                $bridge->$method('https://api.example.test/', [], $body, 1.0, ['93.184.216.34']);
-                self::fail('The bridge cannot enforce pinning');
-            } catch (\RuntimeException $e) {
-                self::assertStringContainsString('IP pinning', $e->getMessage());
-            }
-        }
-        self::assertSame(0, $legacy->calls);
     }
 }

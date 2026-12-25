@@ -19,6 +19,8 @@ final readonly class MapperWritePlan
     public array $convertedKeys;
     /** @var array<string, array<string, true>> Writable properties a narrower reader may have omitted, by class. */
     public array $updateFields;
+    /** @var array<string, list<string>> Concrete types reachable through each owner's update. */
+    public array $ownedUpdates;
 
     /**
      * @param array<string, MapWritePlan> $operations Indexed by resultMap ID.
@@ -37,6 +39,7 @@ final readonly class MapperWritePlan
             }
         }
         $this->updateFields = $updateFields;
+        $this->ownedUpdates = $this->ownedUpdateTypes();
         $preflight = $keys = $collectionWrites = [];
         foreach (['insert', 'update', 'delete'] as $kind) {
             foreach ($operations as $id => $write) {
@@ -78,6 +81,51 @@ final readonly class MapperWritePlan
             }
         }
         $this->convertedKeys = $converted;
+    }
+
+    /**
+     * A managed grandchild can be dirty even when its intermediate owner has no pending update.
+     * Batch statements stop at their targets. Per-child graph calls can cascade further.
+     *
+     * @return array<string, list<string>>
+     */
+    private function ownedUpdateTypes(): array
+    {
+        $result = [];
+        foreach ($this->graph->relationUpdates as $root => $_) {
+            $owner = ltrim($this->operations[$root]->map->getType(), '\\');
+            $pending = [$root];
+            $visited = $types = [];
+            while ($pending !== []) {
+                $id = array_pop($pending);
+                if (isset($visited[$id])) {
+                    continue;
+                }
+                $visited[$id] = true;
+                $write = $this->operations[$id];
+                foreach ([...$write->relations->updateBefore, ...$write->relations->updateAfter] as $step) {
+                    if ($step instanceof OwnedBatchWriteStep) {
+                        $types += array_fill_keys($step->target->types, true);
+                        continue;
+                    }
+                    if (!$step instanceof OwnedChildWriteStep) {
+                        continue;
+                    }
+                    foreach ($this->graph->targets($write->map, $step->relation) as $target) {
+                        if ($this->operations[$target->getId()]->fullUpdateMethod === null) {
+                            continue;
+                        }
+                        $types[ltrim($target->getType(), '\\')] = true;
+                        $pending[] = $target->getId();
+                    }
+                }
+            }
+            unset($types[$owner]);
+            if ($types !== []) {
+                $result[$owner] = array_keys($types);
+            }
+        }
+        return $result;
     }
 
     /** @return array<string, int|string> Only prepared values available before this statement. */

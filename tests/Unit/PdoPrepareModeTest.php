@@ -7,6 +7,7 @@ use Archetype\Database\MySqlPdoAccess;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PgSqlPdoAccess;
 use PDO;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 
 final class PdoPrepareModeTest extends TestCase
@@ -36,6 +37,34 @@ final class PdoPrepareModeTest extends TestCase
         );
         new PdoClient(new PgSqlPdoAccess(['emulate_prepares' => 'on']), pdoFactory: static fn() => $pdo);
         self::assertTrue($attributes[PDO::ATTR_EMULATE_PREPARES]);
+    }
+
+    public static function directQueryDrivers(): iterable
+    {
+        yield 'PostgreSQL' => ['pgsql'];
+        yield 'MySQL' => ['mysql'];
+        yield 'SQLite' => ['sqlite'];
+        yield 'unknown' => [null];
+    }
+
+    /** @dataProvider directQueryDrivers */
+    public function testOnlyPostgresAdaptsDirectQueryTextWithoutPreparingIt(?string $driver): void
+    {
+        $sql = "SELECT E'cost '\n'\\'$10 :rate\\'' /* outer /* inner */ ? */";
+        $expected = $driver === 'pgsql' ? "SELECT E'cost '\n'''$10 :rate''' /* outer    inner    ? */" : $sql;
+        $statement = $this->createMock(PDOStatement::class);
+        $statement->method('fetchAll')->willReturn([]);
+        $statement->expects(self::exactly(2))->method('closeCursor')->willReturn(true);
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('setAttribute')->willReturn(true);
+        $pdo->method('getAttribute')->with(PDO::ATTR_DRIVER_NAME)->willReturn($driver);
+        $pdo->expects(self::never())->method('prepare');
+        $pdo->expects(self::exactly(2))->method('query')->with($expected)->willReturn($statement);
+        $db = new PdoClient(new PgSqlPdoAccess([]), pdoFactory: static fn() => $pdo);
+        $before = $db->statementCacheStats();
+        self::assertSame([], $db->select($sql));
+        self::assertSame([], $db->select($sql, []));
+        self::assertSame($before, $db->statementCacheStats());
     }
 
     public static function incompatibleModes(): iterable

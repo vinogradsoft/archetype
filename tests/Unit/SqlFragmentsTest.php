@@ -28,6 +28,21 @@ final class SqlFragmentsTest extends TestCase
         self::assertSame('@amount', SqlFragments::join(['@', '', 'amount'], dialect: 'mysql'));
     }
 
+    public function testPostgresOperatorEscapesOnlyChangeOutsideProtectedSpans(): void
+    {
+        $head = <<<'SQL'
+            SELECT '??', "??", E'first '
+            '\'??\'', /* outer /* ?? */ ?? */ 'a' -- ??
+            SQL;
+        $sql = $head . "\n, doc ?? 'n', " . '$t$-- ?? C:\dir \'$t$, $$??$$, $$plain$$, doc ??| keys';
+        $literals = "E'-- ?? C:\\\\dir ''', E'??', " . '$$plain$$';
+        self::assertSame('$$??$$', SqlFragments::postgresDollarLiteral('$$??$$'));
+        self::assertSame($head . "\n, doc ?? 'n', {$literals}, doc ??| keys",
+            SqlFragments::specializePostgresSql($sql, unescapeOperators: false));
+        self::assertSame($head . "\n, doc ? 'n', {$literals}, doc ?| keys",
+            SqlFragments::specializePostgresSql($sql, unescapeOperators: true));
+    }
+
     /**
      * @group security
      * @dataProvider splitParameters

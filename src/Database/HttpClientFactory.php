@@ -10,7 +10,7 @@ final readonly class HttpClientFactory
     /** @var null|\Closure(string):array<int,string> */
     private ?\Closure $dnsResolver;
 
-    public function __construct(private ?object $sharedHttp = null, ?callable $dnsResolver = null)
+    public function __construct(private ?HttpTransportInterface $sharedHttp = null, ?callable $dnsResolver = null)
     {
         $this->dnsResolver = $dnsResolver === null ? null : \Closure::fromCallable($dnsResolver);
     }
@@ -23,6 +23,7 @@ final readonly class HttpClientFactory
         if ($baseUri === '') {
             throw new \RuntimeException("Http client '{$name}' misconfigured: base_uri is required");
         }
+        $limit = self::responseLimit($httpCfg, $name);
         $validator = new HttpSecurityValidator(
             $this->dnsResolver,
             $name,
@@ -58,6 +59,7 @@ final readonly class HttpClientFactory
                 extraForm: $extraForm,
                 endpointValidator: $validator,
                 includeErrorBodyInException: $includeErrorBodyInException,
+                maxResponseBytes: $limit,
             );
         }
 
@@ -74,7 +76,16 @@ final readonly class HttpClientFactory
             new NoopTransactionExecutor('http'),
             $logger,
             $validator,
+            $limit,
         );
+    }
+
+    /** @param array<string,mixed> $httpCfg */
+    public static function responseLimit(array $httpCfg, string $name = 'default'): int
+    {
+        return array_key_exists('max_response_bytes', $httpCfg)
+            ? HttpTransportResponse::requireLimit($httpCfg['max_response_bytes'], $name)
+            : HttpTransportResponse::DEFAULT_MAX_BYTES;
     }
 
     /** @param array<string,mixed> $httpCfg */
@@ -82,23 +93,17 @@ final readonly class HttpClientFactory
         array $httpCfg,
         bool $requirePinning,
         string $name = 'default',
-        ?object $sharedHttp = null,
+        ?HttpTransportInterface $sharedHttp = null,
     ): HttpTransportInterface {
-        $transport = $httpCfg['transport'] ?? null;
-        if ($transport !== null && !$transport instanceof HttpTransportInterface) {
-            throw InvalidHttpInput::option($name, 'transport must implement HttpTransportInterface');
+        if (isset($httpCfg['http_client'])) {
+            throw InvalidHttpInput::option($name, 'http_client cannot enforce response limits. Use transport implementing HttpTransportInterface.');
         }
+        $transport = $httpCfg['transport'] ?? $sharedHttp;
         if ($transport === null) {
-            $client = $httpCfg['http_client'] ?? $sharedHttp;
-            if ($client === null) {
-                return new NativeHttpTransport();
-            }
-            if (!is_object($client)) {
-                throw InvalidHttpInput::option($name, "'http_client' must be an object");
-            }
-            $transport = !isset($httpCfg['http_client']) && $client instanceof HttpTransportInterface
-                ? $client
-                : new ObjectHttpTransportBridge($client);
+            return new NativeHttpTransport();
+        }
+        if (!$transport instanceof HttpTransportInterface) {
+            throw InvalidHttpInput::option($name, 'transport must implement HttpTransportInterface');
         }
         if ($requirePinning) {
             try {

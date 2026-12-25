@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Cache\FileQueryRevisions;
 use Archetype\Cli\ArchetypeApplication;
 use Archetype\Tool\L2CacheOptions;
 use Archetype\Tool\L2CacheTool;
@@ -10,6 +11,7 @@ use Archetype\Tool\MappingLoader;
 use Archetype\Tool\MappingOptions;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\Console\Tester\CommandTester;
 
 final class L2CacheCommandTest extends TestCase
@@ -107,6 +109,40 @@ final class L2CacheCommandTest extends TestCase
         self::assertSame(2, $decoded['summary']['totals']['regionEvictions'] ?? null);
         self::assertArrayHasKey('users.entity', $decoded['summary']['regions'] ?? []);
         self::assertArrayNotHasKey('posts.comments', $decoded['summary']['regions'] ?? []);
+    }
+
+    /** @group security */
+    public function testUnsafeRevisionCannotProduceASuccessfulEvictionReport(): void
+    {
+        $bootstrap = $this->writeBootstrap('revisions.php');
+        $dir = dirname($bootstrap);
+        self::assertTrue(chmod($dir, 0700));
+        $revisions = new FileQueryRevisions($dir, 'cli');
+        $stamp = $revisions->current('users.list');
+        $path = glob($dir . '/*.revision')[0];
+        file_put_contents($bootstrap, str_replace(
+            '$this->logger->evictRegion($region);',
+            <<<'PHP'
+            (new \Archetype\Cache\FileQueryRevisions(__DIR__, 'cli'))->beginInvalidation($region)(true);
+            $this->logger->evictRegion($region);
+            PHP,
+            file_get_contents($bootstrap),
+        ));
+        $app = new ArchetypeApplication();
+        $app->setAutoExit(false);
+        $tester = new ApplicationTester($app);
+        $args = [
+            'command' => 'l2-cache', '--bootstrap' => $bootstrap, '--bootstrap-policy' => 'any',
+            '--mapper' => ['users'], '--evict-query-region' => ['users.list'], '--json' => true,
+        ];
+        self::assertTrue(chmod($path, 0664));
+        self::assertSame(1, $tester->run($args));
+        self::assertStringContainsString('revision file', $tester->getDisplay());
+        self::assertStringNotContainsString('"actions"', $tester->getDisplay());
+        self::assertTrue(chmod($path, 0600));
+        self::assertSame($stamp, $revisions->current('users.list'));
+        self::assertSame(0, $tester->run($args));
+        self::assertNotSame($stamp, $revisions->current('users.list'));
     }
 
     public function testBlankMapperNeverBroadensAnEvictionToTheWholeRuntime(): void

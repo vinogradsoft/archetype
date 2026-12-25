@@ -91,11 +91,12 @@ final class IdentityMapRenderer
         $properties = $this->readProperties($map, $entity);
         $methods = $this->context->methods($map);
         $reader = $this->snapshotReader($methods->snapshot);
+        $extra = $this->initialPropertiesArgument($map, completing: true);
         return [
             ...$checks,
             "if (!{$mapper}->snapshotStore->covers({$entity}, {$properties})) {",
             "    {$mapper}->context->completeRead({$type}, {$key}, {$entity}, {$properties}, {$row}, {$prefix},",
-            "        {$mapper}->objectConstructor->{$methods->hydrate}(...), {$reader}, {$scope->local('__scope')});",
+            "        {$mapper}->objectConstructor->{$methods->hydrate}(...), {$reader}, {$scope->local('__scope')}{$extra});",
             "}",
         ];
     }
@@ -124,21 +125,24 @@ final class IdentityMapRenderer
             $value = $newSnapshot;
         }
         $transaction = $scope?->local('__readTx') ?? 'null';
-        $properties = 'null';
-        $extra = '';
-        if (!$attached) {
-            $properties = $this->readProperties($map, $entity);
-            $initial = $this->context->mapping->objects->initialProperties($map);
-            $extra = $initial === [] ? '' : ', ' . PhpLiteral::renderStringList($initial);
-        }
+        $properties = $attached ? 'null' : $this->readProperties($map, $entity);
+        $extra = $attached ? '' : $this->initialPropertiesArgument($map);
         $reader = $this->snapshotReader($snapshot);
         $projection = "['fields' => {$properties}, 'reader' => {$reader}]";
         return [
             ...$checks,
-            "{$pad}{$mapper}->snapshotStore->put({$type}, {$key}, {$value}, null, {$transaction});",
+            $attached
+                ? "{$pad}{$mapper}->snapshotStore->setBaseline({$type}, {$key}, {$entity}, {$value});"
+                : "{$pad}{$mapper}->snapshotStore->put({$type}, {$key}, {$value}, null, {$transaction});",
             "{$pad}{$mapper}->snapshotStore->recordRead({$entity}, {$projection}{$extra});",
             "{$pad}{$mapper}->identityStore->put({$type}, {$key}, {$entity}, {$transaction});",
         ];
+    }
+
+    private function initialPropertiesArgument(ResultMapIr $map, bool $completing = false): string
+    {
+        $initial = $this->context->mapping->objects->initialProperties($map, $completing);
+        return $initial === [] ? '' : ', ' . PhpLiteral::renderStringList($initial);
     }
 
     private function snapshotReader(string $method): string

@@ -117,6 +117,16 @@ SQL;
         self::assertSame(strpos($sql, ':n'), strpos($driver, ':n'));
     }
 
+    public function testPostgresPrepareOnlyNormalizesBareCarriageReturnsEndingLineComments(): void
+    {
+        $head = "SELECT '--\r', \"--\r\", $$--\r$$, /* --\r */ 1 -- first\r\n";
+        $sql = $head . "-- second\r, :n -- last\n";
+        $driver = SqlParameters::forPostgresPrepare($sql);
+        self::assertSame($head . "-- second\n, :n -- last\n", $driver);
+        self::assertSame(strpos($sql, ':n'), strpos($driver, ':n'));
+        self::assertSame($driver, SqlParameters::forPostgresPrepare($driver));
+    }
+
     public function testOuterTokensRetainQualificationAndOperandPositions(): void
     {
         self::assertSame(['SELECT', 'NAME', '?', 'FROM', 'T'],

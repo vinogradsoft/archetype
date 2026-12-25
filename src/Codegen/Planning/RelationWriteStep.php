@@ -8,7 +8,7 @@ use Archetype\Codegen\Ir\RelationMapIr;
 /** @internal A null property passes the object itself. */
 final readonly class RelationWriteStep
 {
-    /** @param array<string, array{child:bool, property:?string}> $arguments Parameters in signature order. */
+    /** @param array<string, GraphArgument|array{child:bool, property:?string}> $arguments Parameters in signature order. */
     public function __construct(
         public RelationMapIr $relation,
         public ?RelationWriteTarget $target,
@@ -17,5 +17,6 @@ final readonly class RelationWriteStep
         public array $arguments,
         public bool $needsChild,
         public SnapshotAction $snapshot,
+        public ?GraphPolicyPlan $policy,
     ) {}
 }

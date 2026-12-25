@@ -20,12 +20,6 @@ final class XmlMergeTool
     {
         $merged = (new MappingInput($options->inputPaths))->merge(failOnConflict: false);
         $blocked = $options->strict && $merged->hasConflicts();
-        $output = new XmlMergeOutput(
-            $blocked ? null : $this->absolutePath($options->outDir),
-            $this->absolutePath($options->reportOut),
-            $merged->mergedXml,
-        );
-
         $origins = [];
         foreach ($merged->origins() as $origin) {
             $origins[] = [
@@ -38,18 +32,24 @@ final class XmlMergeTool
         }
         $conflicts = array_map(static fn($item): array => $item->toArray(), $merged->conflicts);
 
-        $result = new XmlMergeResult(
-            inputPaths: $options->inputPaths,
-            files: array_keys($merged->mapperKeyByFile),
-            mapperKeys: array_map('strval', array_keys($merged->mergedXml)),
-            writtenFiles: $output->paths(),
-            conflicts: $conflicts,
-            origins: $origins,
-            outDir: $options->outDir,
-            reportOut: $options->reportOut,
-        );
-
         try {
+            $output = new XmlMergeOutput(
+                $blocked ? null : $this->absolutePath($options->outDir),
+                $this->absolutePath($options->reportOut),
+                $merged->mergedXml,
+            );
+
+            $result = new XmlMergeResult(
+                inputPaths: $options->inputPaths,
+                files: array_keys($merged->mapperKeyByFile),
+                mapperKeys: array_map('strval', array_keys($merged->mergedXml)),
+                writtenFiles: $output->paths(),
+                conflicts: $conflicts,
+                origins: $origins,
+                outDir: $options->outDir,
+                reportOut: $options->reportOut,
+            );
+
             $output->write($result, $options->pretty);
         } catch (OutputException $error) {
             throw ToolException::output($error);

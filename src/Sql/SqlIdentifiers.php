@@ -16,6 +16,16 @@ final class SqlIdentifiers
         'CURRENT_ROLE' => true, 'CURRENT_CATALOG' => true, 'CURRENT_SCHEMA' => true,
     ];
 
+    private const array RESERVED = SqlKeywords::OPERAND_PREFIXES + SqlKeywords::CLAUSES
+        + SqlKeywords::PHRASE_STARTS + SqlKeywords::WINDOW_WORDS + [
+            'ILIKE' => true, 'EXISTS' => true, 'REGEXP' => true, 'RLIKE' => true, 'ISNULL' => true,
+            'NOTNULL' => true, 'GLOB' => true, 'MATCH' => true, 'DIV' => true, 'MOD' => true,
+            'ANY' => true, 'SOME' => true, 'ALL' => true, 'END' => true, 'ASC' => true, 'DESC' => true,
+            'NULLS' => true, 'FIRST' => true, 'LAST' => true, 'OFFSET' => true, 'WITH' => true,
+            'VALUES' => true, 'DEFAULT' => true, 'TABLE' => true,
+        ];
+    private const array UNQUALIFIED = self::BARE_VALUES + SqlKeywords::TARGET_MODIFIERS;
+
     /** @internal Strip the qualifier of an unquoted mapper column, e.g. tasks.org_id. */
     public static function unqualifiedColumn(string $column): string
     {
@@ -190,15 +200,13 @@ final class SqlIdentifiers
         if ($name === '' || strlen($name) > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH
             || !str_contains(SqlLexer::IDENTIFIER_START, $name[0])
             || strspn($name, SqlLexer::IDENTIFIER_CHARS) !== strlen($name)
-            || (!$qualified && isset(self::BARE_VALUES[$upper])) || in_array($upper, [
-                'AND', 'OR', 'XOR', 'NOT', 'IS', 'IN', 'LIKE', 'ILIKE', 'BETWEEN', 'EXISTS', 'REGEXP', 'RLIKE',
-                'ISNULL', 'NOTNULL', 'GLOB', 'MATCH', 'ESCAPE', 'COLLATE', 'DIV', 'MOD', 'ANY', 'SOME', 'ALL', 'DISTINCT',
-                'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AS', 'ASC', 'DESC', 'NULLS', 'FIRST', 'LAST',
-                'SELECT', 'FROM', 'WHERE', 'JOIN', 'ON', 'USING', 'GROUP', 'BY', 'HAVING', 'ORDER',
-                'UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'WITH', 'INTO',
-                'INSERT', 'UPDATE', 'SET', 'DELETE', 'RETURNING', 'VALUES', 'DEFAULT', 'TABLE',
-            ], true)) {
+        ) {
             throw self::invalidIdentifierListException($name);
+        }
+        if (isset(self::RESERVED[$upper]) || (!$qualified && isset(self::UNQUALIFIED[$upper]))) {
+            throw new \RuntimeException(
+                "Invalid identifier list for text substitution (reserved word {$upper}). Choose another name or use fixed SQL"
+            );
         }
     }
 

@@ -11,7 +11,7 @@ class RedisRegion implements Region
         protected readonly \Redis $redis,
         protected readonly string $name,
         string $kind,
-        string $namespace = 'archetype:l2'
+        string $namespace
     ) {
         self::requireRawValues($redis);
         $this->keySpace = new RegionKeySpace($kind, $name, $namespace);

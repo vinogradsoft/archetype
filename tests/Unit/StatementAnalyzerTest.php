@@ -207,6 +207,99 @@ final class StatementAnalyzerTest extends TestCase
         self::assertSame(['ID' => ['id']], $result->predicates);
     }
 
+    public function testEachConditionalAssignmentResolvesAgainstTheOuterUpdate(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            WITH ids AS (SELECT id FROM history WHERE post_id = #{other})
+            UPDATE app.comments AS c
+            <set>
+                <if test="fields.text">c.body = #{body},</if>
+                <if test="fields.move">c.post_id = #{current},</if>
+            </set>
+            WHERE c.post_id = #{old} AND c.id IN (SELECT id FROM ids)
+            XML);
+        $analyzer = new StatementAnalyzer('mysql');
+        $result = $analyzer->analyze($statement);
+        self::assertSame('app.comments', $result->table);
+        self::assertSame(['BODY' => 'body', 'POST_ID' => 'current'], $result->assignments);
+        self::assertSame(['BODY' => 'text', 'POST_ID' => 'move'], $result->assignmentGuards);
+        self::assertSame($result->assignmentGuards, $analyzer->updateTargets($statement));
+        self::assertSame(['POST_ID' => ['old']], $result->predicates);
+    }
+
+    public function testProvingTargetsDoesNotMakeAnOptionalPredicateACollectionKey(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            UPDATE comments <set><if test="fields.text">body = #{body},</if></set>
+            <where><if test="byPost">post_id = #{post}</if></where>; /* end */
+            XML);
+        $analyzer = new StatementAnalyzer();
+        self::assertSame(['BODY' => 'text'], $analyzer->updateTargets($statement));
+        self::assertSame([], $analyzer->analyze($statement)->predicates);
+    }
+
+    public function testTwoFieldsWritingOneColumnCannotProveASingleGuardOrSource(): void
+    {
+        $clear = '<if test="fields.clear">c.post_id = NULL,</if>';
+        $move = '<if test="fields.move">c.post_id = #{current},</if>';
+        $analyzer = new StatementAnalyzer('mysql');
+        foreach ([$clear . $move, $move . $clear] as $parts) {
+            $statement = $this->statement('UPDATE comments AS c <set>' . $parts . '</set> WHERE c.id = #{id}');
+            $facts = $analyzer->analyze($statement);
+            self::assertSame(['POST_ID' => false], $facts->assignments);
+            self::assertSame(['POST_ID' => false], $facts->assignmentGuards);
+            self::assertSame(['POST_ID' => false], $analyzer->updateTargets($statement));
+        }
+    }
+
+    public function testAFieldMaskDoesNotRequireEnumeratingLargeOrRepeatedPredicates(): void
+    {
+        $fields = $conditions = '';
+        for ($i = 0; $i < 64; ++$i) {
+            $fields .= '<if test="fields.f' . $i . '">f' . $i . ' = #{value},</if>';
+            $conditions .= '<if test="by' . $i . '"> AND f' . $i . ' = #{old}</if>';
+        }
+        $loop = 'id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>';
+        foreach ([
+            '<where>' . $conditions . '</where>;',
+            '<where>id = #{id}' . $conditions . '; /* end */</where>',
+            '<where>' . $loop . '</where>;',
+            '<where>' . $loop . ';</where>',
+            '<where>' . $loop . '</where> AND post_id = #{post}',
+        ] as $tail) {
+            $statement = $this->statement('UPDATE comments <set>' . $fields . '</set> ' . $tail);
+            $targets = (new StatementAnalyzer())->updateTargets($statement);
+            self::assertNotNull($targets);
+            self::assertCount(64, $targets);
+            self::assertSame('f63', $targets['F63']);
+        }
+    }
+
+    public static function unsafeTails(): iterable
+    {
+        yield 'extra assignment before where' => [', post_id = #{current} <where>id = #{id}</where>;'];
+        yield 'extra assignment if where disappears' => ['<where><if test="byId">id = #{id}</if></where>, post_id = #{current}'];
+        yield 'second statement' => ['<where>id = #{id}</where>; UPDATE comments SET post_id = #{current}'];
+        yield 'second statement in branch' => ['<where>id = #{id}<if test="move">; UPDATE comments SET post_id = #{current}</if></where>'];
+        yield 'executable comment' => ['<where>id = #{id}</where> /*! LIMIT 1 */'];
+        $loop = '<foreach collection="ids" item="id" separator=",">#{id}</foreach>';
+        yield 'extra target before loop' => [', post_id = #{current} <where>id IN (' . $loop . ')</where>;'];
+        yield 'second statement after loop' => ['<where>id IN (' . $loop . '); UPDATE comments SET post_id = #{current}</where>'];
+        yield 'statement boundary before loop' => [
+            '<where>id = #{id}; UPDATE comments SET post_id = #{current} WHERE id IN (' . $loop . ')</where>',
+        ];
+        yield 'statement boundary inside loop' => [
+            '<where>id IN (' . str_replace('separator=","', 'separator=";"', $loop) . ')</where>',
+        ];
+    }
+
+    /** @dataProvider unsafeTails */
+    public function testTheWholeTailMustAgreeWithTheMaskedTargets(string $tail): void
+    {
+        $statement = $this->statement('UPDATE comments <set><if test="fields.text">body = #{body},</if></set> ' . $tail);
+        self::assertNull((new StatementAnalyzer('mysql'))->updateTargets($statement));
+    }
+
     public static function unknownWrites(): iterable
     {
         yield ['UPDATE comments SET body = :body /*! , post_id = 7 */ WHERE id = :id'];

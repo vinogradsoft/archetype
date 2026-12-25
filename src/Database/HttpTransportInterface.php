@@ -11,7 +11,9 @@ namespace Archetype\Database;
  * - With pinned IPs, connect only to an address in this request's non-empty list or fail
  *   before sending. Keep the original host for HTTP and TLS. No independent DNS lookup,
  *   proxy resolution or connection reuse outside this list. Only null delegates resolution.
- * - MUST return response body even for non-2xx responses (caller decides retry/error policy).
+ * - MUST enforce maxResponseBytes while receiving the body, after any decompression, including
+ *   non-2xx responses. Stop before appending an overflowing chunk and throw HttpResponseTooLarge.
+ * - MUST return the body for every status within the limit (caller decides retry/error policy).
  * - MUST respect timeoutSeconds.
  * - MUST accept only absolute http(s) URIs; non-http(s) schemes should fail-fast.
  * - For https endpoints, TLS peer/host verification MUST stay enabled.
@@ -34,6 +36,7 @@ interface HttpTransportInterface
         string $jsonBody,
         float $timeoutSeconds,
         ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse;
 
     /**
@@ -47,5 +50,6 @@ interface HttpTransportInterface
         array $formParams,
         float $timeoutSeconds,
         ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
     ): HttpTransportResponse;
 }

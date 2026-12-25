@@ -134,9 +134,12 @@ final class MapperIr
         $this->readAccess = $readAccess;
     }
 
-    public function getReadAccess(): ?string
-    {
-        return $this->readAccess;
+    /** Both graph analysis and access planning must select the same reader. */
+    public function getReadAccess(
+        ResultMapIr|EmbeddableMapIr|null $map = null,
+        ?FieldMapIr $field = null,
+    ): ?string {
+        return $field?->getReadAccess() ?? $map?->getReadAccess() ?? $this->readAccess;
     }
 
     public function setWriteAccess(?string $writeAccess): void

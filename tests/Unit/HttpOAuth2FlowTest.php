@@ -7,7 +7,6 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\HttpClient;
 use Archetype\Database\HttpTransportInterface;
 use Archetype\Database\HttpTransportResponse;
-use Archetype\Database\ObjectHttpTransportBridge;
 use Archetype\Database\SimpleHttpAccess;
 use PHPUnit\Framework\TestCase;
 
@@ -34,8 +33,14 @@ final class QueueHttpTransport implements HttpTransportInterface
     }
 
     #[\Override]
-    public function postJson(string $uri, array $headers, string $jsonBody, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
-    {
+    public function postJson(
+        string $uri,
+        array $headers,
+        string $jsonBody,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
+    ): HttpTransportResponse {
         $this->calls[] = [
             'kind' => 'json',
             'uri' => $uri,
@@ -48,8 +53,14 @@ final class QueueHttpTransport implements HttpTransportInterface
     }
 
     #[\Override]
-    public function postForm(string $uri, array $headers, array $formParams, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
-    {
+    public function postForm(
+        string $uri,
+        array $headers,
+        array $formParams,
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
+        int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES,
+    ): HttpTransportResponse {
         $this->calls[] = [
             'kind' => 'form',
             'uri' => $uri,
@@ -72,43 +83,6 @@ final class QueueHttpTransport implements HttpTransportInterface
             throw $next;
         }
         return $next;
-    }
-}
-
-final class LegacyHttpResponse
-{
-    public function __construct(
-        private readonly int $statusCode,
-        private readonly string $body
-    ) {}
-
-    public function getStatusCode(): int
-    {
-        return $this->statusCode;
-    }
-
-    public function getBody(): string
-    {
-        return $this->body;
-    }
-}
-
-final class LegacyCaptureHttpClient
-{
-    /** @var list<array{uri:string,options:array<string,mixed>}> */
-    public array $calls = [];
-
-    public function __construct(
-        private readonly LegacyHttpResponse $response
-    ) {}
-
-    /**
-     * @param array<string,mixed> $options
-     */
-    public function post(string $uri, array $options): LegacyHttpResponse
-    {
-        $this->calls[] = ['uri' => $uri, 'options' => $options];
-        return $this->response;
     }
 }
 
@@ -825,107 +799,6 @@ final class HttpOAuth2FlowTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('host_allowlist entries must not contain leading/trailing whitespace');
         $registry->get('profiles');
-    }
-
-    public function testLegacyBridgeDisablesRedirectFollowing(): void
-    {
-        $legacy = new LegacyCaptureHttpClient(new LegacyHttpResponse(200, '{"rows":[{"id":1}]}'));
-
-        $registry = new ClientRegistry();
-        $registry->registerHttp('profiles', [
-            'base_uri' => 'https://api.example.test',
-            'http_client' => $legacy,
-            'allow_private_network' => true,
-        ]);
-
-        $rows = $registry->get('profiles')->select('SELECT 1');
-        self::assertSame([['id' => 1]], $rows);
-        self::assertCount(1, $legacy->calls);
-
-        $call = $legacy->calls[0];
-        self::assertSame('https://api.example.test/select', $call['uri']);
-        self::assertSame(false, $call['options']['allow_redirects'] ?? null);
-        self::assertSame(false, $call['options']['http_errors'] ?? null);
-    }
-
-    public function testLegacyBridgeRejectsNonHttpUriSchemeBeforeClientCall(): void
-    {
-        $legacy = new LegacyCaptureHttpClient(new LegacyHttpResponse(200, '{"ok":true}'));
-        $bridge = new ObjectHttpTransportBridge($legacy);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('bridge transport supports only absolute http(s) URIs');
-
-        try {
-            $bridge->postJson(
-                uri: 'file:///etc/passwd',
-                headers: ['Accept' => 'application/json'],
-                jsonBody: '{}',
-                timeoutSeconds: 1.0
-            );
-        } finally {
-            self::assertCount(0, $legacy->calls);
-        }
-    }
-
-    public function testLegacyBridgeRejectsUriWithoutSchemeBeforeClientCall(): void
-    {
-        $legacy = new LegacyCaptureHttpClient(new LegacyHttpResponse(200, '{"ok":true}'));
-        $bridge = new ObjectHttpTransportBridge($legacy);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('bridge transport supports only absolute http(s) URIs');
-
-        try {
-            $bridge->postJson(
-                uri: '/relative/path',
-                headers: ['Accept' => 'application/json'],
-                jsonBody: '{}',
-                timeoutSeconds: 1.0
-            );
-        } finally {
-            self::assertCount(0, $legacy->calls);
-        }
-    }
-
-    public function testLegacyBridgeRejectsHeaderValueWithCrLfBeforeClientCall(): void
-    {
-        $legacy = new LegacyCaptureHttpClient(new LegacyHttpResponse(200, '{"ok":true}'));
-        $bridge = new ObjectHttpTransportBridge($legacy);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("HTTP header 'X-Test' value contains forbidden characters.");
-
-        try {
-            $bridge->postJson(
-                uri: 'https://api.example.test/select',
-                headers: ['X-Test' => "ok\r\nInjected: true"],
-                jsonBody: '{}',
-                timeoutSeconds: 1.0
-            );
-        } finally {
-            self::assertCount(0, $legacy->calls);
-        }
-    }
-
-    public function testLegacyBridgeRejectsHeaderNameWithLeadingWhitespaceBeforeClientCall(): void
-    {
-        $legacy = new LegacyCaptureHttpClient(new LegacyHttpResponse(200, '{"ok":true}'));
-        $bridge = new ObjectHttpTransportBridge($legacy);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('HTTP header name must not contain leading/trailing whitespace.');
-
-        try {
-            $bridge->postJson(
-                uri: 'https://api.example.test/select',
-                headers: [' X-Test' => 'ok'],
-                jsonBody: '{}',
-                timeoutSeconds: 1.0
-            );
-        } finally {
-            self::assertCount(0, $legacy->calls);
-        }
     }
 
     public function testDirectHttpClientRejectsHeaderNameWithLeadingWhitespaceBeforeTransportCall(): void

@@ -48,7 +48,9 @@ final class QueryResultCache
         bool $read,
         ?int $ttl,
     ): array {
-        if ($client->getTransactionManager()->getLevel() > 0 || ($bind !== null && !CachePayload::isCacheable($bind))) {
+        $floatBytes = '';
+        if ($client->getTransactionManager()->getLevel() > 0
+            || ($bind !== null && !CachePayload::isCacheable($bind, floatBytes: $floatBytes))) {
             return $client->select($sql, $bind);
         }
 
@@ -64,7 +66,9 @@ final class QueryResultCache
             return $client->select($sql, $bind);
         }
 
-        $key = hash('xxh128', $clientName . "\0" . $region . "\0" . $sql . "\0" . serialize($bind));
+        // One tuple frames binary strings. Include the doubles' exact bytes because
+        // serialize_precision can round them. The prefix excludes pre-upgrade entries.
+        $key = 'q2:' . hash('xxh128', serialize([$clientName, $region, $sql, $bind, $floatBytes]));
         if ($read) {
             try {
                 $entry = $store->get($key);

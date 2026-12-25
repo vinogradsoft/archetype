@@ -83,6 +83,30 @@ XML;
         yield 'shared' => [true];
     }
 
+    /** @group security */
+    public function testCustomFactoryChoosesOneScopeForStorageAndInvalidation(): void
+    {
+        $store = new ArrayCacheStore();
+        $open = function (string $scope) use ($store): L2CacheFactory {
+            $backend = new ArrayL2CacheFactory(new RegionsConfiguration(), $scope, $store);
+            $factory = $this->createStub(L2CacheFactory::class);
+            $factory->method('getRegionsConfiguration')->willReturn($backend->getRegionsConfiguration());
+            $factory->method('getQueryRegion')->willReturnCallback($backend->getQueryRegion(...));
+            $factory->method('getQueryRevisions')->willReturn($backend->getQueryRevisions());
+            return $factory;
+        };
+        $other = new ClientRegistry();
+        $other->register('default', fn() => $this->database('other'));
+        $a = QueryCacheRegistry::create($this->clients, new SessionContext(), $open('0'));
+        $b = QueryCacheRegistry::create($other, new SessionContext(), $open('00'), $this->log);
+        self::assertSame('original', $a->currentName(1));
+        self::assertSame('other', $b->currentName(1));
+        $a->rename('updated');
+        self::assertSame('updated', $a->currentName(1));
+        self::assertSame('other', $b->currentName(1));
+        self::assertSame(1, $this->log->summary()['hits']);
+    }
+
     public function testZeroRegionLifetimeUsesTheStatementTtlAndPositiveLifetimeOverridesIt(): void
     {
         foreach ([0 => 300, 15 => 15] as $lifetime => $expected) {

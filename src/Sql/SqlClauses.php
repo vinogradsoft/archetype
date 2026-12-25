@@ -55,6 +55,7 @@ final class SqlClauses
      */
     private static function projectionMarkers(string $sql, string $dialect): \Generator
     {
+        SqlBoundaries::checkDollarSyntax($sql, $dialect, 'projection');
         foreach (SqlLexer::scan($sql, SqlScan::Spans, $dialect) as $offset => $span) {
             if ($span === SqlLexer::PROJECTION || $span === SqlLexer::GROUP_BY) {
                 yield $offset => $span;
@@ -211,6 +212,7 @@ final class SqlClauses
      */
     public static function assertPredicate(string $condition, string $dialect = 'portable'): void
     {
+        SqlBoundaries::checkDollarSyntax($condition, $dialect, 'predicate');
         if (preg_match('/\b(?:UNION|INTERSECT|EXCEPT)\b/i', $condition) !== 1) {
             return;
         }
@@ -228,14 +230,14 @@ final class SqlClauses
      */
     private static function hasDisjunction(string $sql, string $dialect): bool
     {
-        if (preg_match('/\bX?OR\b|\|\|/i', $sql) === 0) {
+        if (preg_match('/\b(?:XOR|OR)\b|\|\|/i', $sql) === 0) {
             return false;
         }
         foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
             if ($word === SqlLexer::AMBIGUOUS) {
                 throw new AmbiguousSqlException('group predicates in', $dialect, $offset);
             }
-            if (isset(SqlBoundaries::DISJUNCTIONS[$word])) {
+            if (isset(SqlKeywords::DISJUNCTIONS[$word])) {
                 return true;
             }
         }
@@ -257,7 +259,7 @@ final class SqlClauses
         if (preg_match('/\b(?:ORDER|OFFSET|FETCH|LIMIT|UNION|INTERSECT|EXCEPT)\b/i', $sql) !== 1) {
             return;
         }
-        self::assertKeysetPositions(SqlBoundaries::clausePositions($sql, $dialect));
+        self::assertKeysetPositions(SqlBoundaries::clausePositions($sql, $dialect, 'keyset'));
     }
 
     /** @param Positions $positions */
@@ -512,6 +514,7 @@ final class SqlClauses
         if (str_contains($sql, ';')) {
             SqlBoundaries::statementBody($sql, $dialect);
         }
+        SqlBoundaries::checkDollarSyntax($sql, $dialect, 'insert policy');
         $valueExpr = implode(', ', $values);
 
         // Only the outer list and tuple parentheses are tokens. Stop before
@@ -528,7 +531,7 @@ final class SqlClauses
             if ($token === SqlLexer::AMBIGUOUS) {
                 throw new AmbiguousSqlException('apply INSERT policy to', $dialect, $offset);
             }
-            if ($inValues && isset(SqlBoundaries::SET_OPERATORS[$token])) {
+            if ($inValues && isset(SqlKeywords::SET_OPERATORS[$token])) {
                 throw new \RuntimeException("INSERT policies cannot cover rows from {$token} after VALUES");
             }
             if ($tail) {

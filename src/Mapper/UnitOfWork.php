@@ -134,7 +134,9 @@ class UnitOfWork implements ChangeTracker
         // A global identity scan here would write later batches ahead of schedule.
         $options ??= FlushOptions::perFlush();
         if ($bulkOperation === null || $batch->count < $bulkThreshold) {
-            $batch->schedule($flushEvery, fn() => $this->flushBatch($options, detectChanges: false));
+            $batch->schedule($flushEvery, fn(?WriteCollections $collections) => $this->flushBatch(
+                $options, detectChanges: false, collections: $collections,
+            ));
             return $batch->count;
         }
 
@@ -161,7 +163,7 @@ class UnitOfWork implements ChangeTracker
         if ($managed !== null && $managed !== $entity) {
             throw new \RuntimeException('Cannot take a snapshot of a different instance of ' . $entity::class);
         }
-        $this->mapperRegistry->getSnapshotMap()->put($type, $key, $mapper->snapshotEntity($entity));
+        $this->mapperRegistry->getSnapshotMap()->setBaseline($type, $key, $entity, $mapper->snapshotEntity($entity));
     }
 
     /**
@@ -191,7 +193,7 @@ class UnitOfWork implements ChangeTracker
                     throw new \RuntimeException("Unknown update fields for {$class}: {$names}");
                 }
             }
-            $this->queue->pending->queueUpdate($entity, $key, $normalized, explicit: true);
+            $this->queue->pending->queueUpdate($entity, $key, WriteQueue::captureContext($mapper), $normalized, explicit: true);
             return;
         }
 
@@ -207,7 +209,9 @@ class UnitOfWork implements ChangeTracker
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
         $idKey = IdentityKey::encode($mapper->extractId($entity));
-        $this->queue->pending->queueInsert($entity, WriteQueue::entityKey($mapper, $entity, $idKey));
+        $this->queue->pending->queueInsert(
+            $entity, WriteQueue::entityKey($mapper, $entity, $idKey), WriteQueue::captureContext($mapper),
+        );
     }
 
     /** Schedule a full update, or an insert if the mapping allows it for a missing ID. */
@@ -220,7 +224,7 @@ class UnitOfWork implements ChangeTracker
         if ($idKey === null) {
             WriteQueue::requireInsertPolicy($mapper, $entity);
         }
-        WriteQueue::scheduleWrite($this->queue->pending, $entity, $key, $idKey, deleted: false);
+        WriteQueue::scheduleWrite($this->queue->pending, $entity, $key, $idKey, false, WriteQueue::captureContext($mapper));
     }
 
     /** Cancel a pending insert for this instance or schedule a delete. */
@@ -229,7 +233,9 @@ class UnitOfWork implements ChangeTracker
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
         $idKey = IdentityKey::encode($mapper->extractId($entity));
-        $this->queue->pending->queueRemoval($entity, WriteQueue::entityKey($mapper, $entity, $idKey), $idKey);
+        $this->queue->pending->queueRemoval(
+            $entity, WriteQueue::entityKey($mapper, $entity, $idKey), $idKey, WriteQueue::captureContext($mapper),
+        );
     }
 
     /**
@@ -279,7 +285,7 @@ class UnitOfWork implements ChangeTracker
             $children[] = $child;
             $keys[] = IdentityKey::encode($mapper->extractId($child));
         }
-        $this->queue->pending->orphanRemovals[] = [$owner, $relation, $children, $keys];
+        $this->queue->pending->orphanRemovals[] = [$owner, $relation, $children, $keys, WriteQueue::captureContext($mapper)];
     }
 
     /**
@@ -294,7 +300,9 @@ class UnitOfWork implements ChangeTracker
             throw new \RuntimeException("Invalid relation name: {$relation}");
         }
         $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
-        $this->queue->pending->orphanRemovalsByOwner[] = [$owner, $relation, IdentityKey::encode($mapper->extractId($owner))];
+        $this->queue->pending->orphanRemovalsByOwner[] = [
+            $owner, $relation, IdentityKey::encode($mapper->extractId($owner)), WriteQueue::captureContext($mapper),
+        ];
     }
 
     /**
@@ -313,11 +321,11 @@ class UnitOfWork implements ChangeTracker
         }
     }
 
-    private function flushBatch(FlushOptions $options, bool $detectChanges): void
+    private function flushBatch(FlushOptions $options, bool $detectChanges, ?WriteCollections $collections = null): void
     {
         $this->assertCanFlush();
         $this->flushing = true;
-        $flush = new FlushExecutor($this->queue);
+        $flush = new FlushExecutor($this->queue, $collections);
         try {
             $this->transactions->beginFlush();
 
@@ -339,6 +347,7 @@ class UnitOfWork implements ChangeTracker
                 $flush->validateScheduledIdentities($events === null && $detectChanges);
             }
 
+            $flush->validateWriteContexts();
             $this->transactions->flush($options, $flush);
 
             if ($events !== null) {
