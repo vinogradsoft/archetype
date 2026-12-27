@@ -15,7 +15,7 @@
 
 ## Первый запуск
 
-Скачайте [готовое приложение с метеостанцией](https://github.com/vinogradsoft/archetype-examples). Понадобятся PHP 8.4+, Composer 2.2+, DOM, cURL и PDO SQLite.
+Скачайте [готовое приложение с метеостанцией](https://github.com/vinogradsoft/archetype-examples). Понадобятся PHP 8.4+, Composer 2.2+, DOM, Tokenizer и PDO SQLite. Если в `composer.lock` примера закреплена старая версия со встроенным SQL-шлюзом, ей понадобится и cURL.
 
 ```sh
 git clone https://github.com/vinogradsoft/archetype-examples.git

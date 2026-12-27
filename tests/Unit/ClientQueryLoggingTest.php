@@ -3,11 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\HttpClient;
-use Archetype\Database\HttpTransportInterface;
-use Archetype\Database\HttpTransportResponse;
 use Archetype\Database\PdoClient;
-use Archetype\Database\SimpleHttpAccess;
 use Archetype\Diagnostics\QueryLogger;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
@@ -105,7 +101,8 @@ final class ClientQueryLoggingTest extends TestCase
             self::assertSame('23000', $e->getCode());
         }
         self::assertSame([['id' => 1]], $db->select('SELECT id FROM log_test'));
-        self::assertSame(['insert', 'insert', 'select'], $events);
+        self::assertSame(1, $db->delete('DELETE FROM log_test')['rowCount']);
+        self::assertSame(['insert', 'insert', 'select', 'delete'], $events);
     }
 
     /** @requires extension pdo_sqlite */
@@ -140,31 +137,15 @@ final class ClientQueryLoggingTest extends TestCase
         self::assertSame(['SELECT 1', 'SELECT 2'], $queries);
     }
 
-    public function testHttpResponseStillReachesTheCallerWhenTheLoggerThrows(): void
+    /** @requires extension pdo_sqlite */
+    public function testWritesUseTheCurrentLoggerAndKeepTheFourArgumentContract(): void
     {
-        $transport = $this->createMock(HttpTransportInterface::class);
-        $transport->expects(self::once())->method('postJson')->willReturn(new HttpTransportResponse(200, '{"rowCount":1}'));
-        $client = new HttpClient(
-            $transport,
-            new SimpleHttpAccess('remote', 'https://example.test'),
-            logger: static fn() => throw new \RuntimeException('Sink unavailable'),
-        );
-
-        self::assertSame(1, $client->delete('DELETE FROM t')['rowCount']);
-    }
-
-    public function testHttpUsesCurrentLoggerAndKeepsTheFourArgumentContract(): void
-    {
-        $transport = $this->createStub(HttpTransportInterface::class);
-        $transport->method('postJson')->willReturn(new HttpTransportResponse(200, '{"rowCount":1}'));
+        $client = new PdoClient(new SqliteAccess(['connection_name' => 'reports']));
+        $client->update('CREATE TABLE t (a INTEGER)');
         $calls = [];
-        $client = new HttpClient(
-            $transport,
-            new SimpleHttpAccess('remote', 'https://example.test'),
-            logger: static function ($kind, $query, $params, $connection) use (&$calls): void {
-                $calls[] = func_get_args();
-            },
-        );
+        $client->setLogger(static function ($kind, $query, $params, $connection) use (&$calls): void {
+            $calls[] = func_get_args();
+        });
         $client->update('UPDATE t SET a = :a', ['a' => null]);
         $client->setLogger(static function (...$args) use (&$calls): void {
             $calls[] = $args;
@@ -174,50 +155,10 @@ final class ClientQueryLoggingTest extends TestCase
         $client->insert('INSERT INTO t DEFAULT VALUES');
 
         self::assertCount(2, $calls);
-        self::assertSame(['update', 'UPDATE t SET a = :a', ['a' => null], 'remote'], $calls[0]);
-        self::assertSame(['delete', 'DELETE FROM t', null, 'remote'], array_slice($calls[1], 0, 4));
+        self::assertSame(['update', 'UPDATE t SET a = :a', ['a' => null], 'reports'], $calls[0]);
+        self::assertSame(['delete', 'DELETE FROM t', null, 'reports'], array_slice($calls[1], 0, 4));
         self::assertCount(5, $calls[1]);
         self::assertIsFloat($calls[1][4]);
-    }
-
-    public function testHttpWritesPreservePathCountPrecedenceAndLogFailuresOnce(): void
-    {
-        foreach (['update', 'delete'] as $operation) {
-            $sql = strtoupper($operation) . ' example';
-            $requests = $events = [];
-            $responses = ['{"rowCount":"0","affected":9}', '{"rowCount":null,"affected":"2"}', '{}', '{'];
-            $transport = $this->createStub(HttpTransportInterface::class);
-            $transport->method('postJson')->willReturnCallback(
-                static function (string $uri, array $headers, string $json) use (&$requests, &$responses): HttpTransportResponse {
-                    $requests[] = [$uri, $json];
-                    return new HttpTransportResponse(200, array_shift($responses));
-                },
-            );
-            $client = new HttpClient(
-                $transport, new SimpleHttpAccess('remote', 'https://example.test/'),
-                logger: static function ($kind, $query, $params, $connection) use (&$events): void {
-                    $events[] = [$kind, $query, $params, $connection];
-                },
-            );
-            self::assertSame(['rowCount' => 0], $client->$operation($sql, ['v' => 1]));
-            self::assertSame(['rowCount' => 2], $client->$operation($sql));
-            self::assertSame(['rowCount' => 0], $client->$operation($sql));
-            try {
-                $client->$operation($sql);
-                self::fail('Malformed JSON must fail');
-            } catch (\RuntimeException $failure) {
-                self::assertInstanceOf(\JsonException::class, $failure->getPrevious());
-            }
-            $url = 'https://example.test/' . $operation;
-            self::assertSame([
-                [$url, '{"query":"' . $sql . '","bind":{"v":1}}'],
-                ...array_fill(0, 3, [$url, '{"query":"' . $sql . '","bind":{}}']),
-            ], $requests);
-            self::assertSame([
-                [$operation, $sql, ['v' => 1], 'remote'],
-                ...array_fill(0, 3, [$operation, $sql, null, 'remote']),
-            ], $events);
-        }
     }
 
     /** @requires extension pdo_sqlite */

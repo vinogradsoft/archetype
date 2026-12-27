@@ -5,13 +5,11 @@ namespace Test\Unit;
 
 use Archetype\Database\BuiltInClientRegistrarInterface;
 use Archetype\Database\Client;
+use Archetype\Database\ClientFactoryProvider;
 use Archetype\Database\ClientProviderInterface;
 use Archetype\Database\ClientRegistrarInterface;
 use Archetype\Database\ClientRegistrationInterface;
 use Archetype\Database\ClientRegistry;
-use Archetype\Database\HttpClientProvider;
-use Archetype\Database\HttpTransportInterface;
-use Archetype\Database\HttpTransportResponse;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\PdoMyClientProvider;
 use Archetype\Database\PdoPgClientProvider;
@@ -26,9 +24,33 @@ final class ClientRegistryProvidersTest extends TestCase
     {
         $registry = new ClientRegistry();
 
+        self::assertSame(['pdo_my', 'pdo_pg'], $registry->providerNames());
         self::assertTrue($registry->hasProvider('pdo_pg'));
         self::assertTrue($registry->hasProvider('pdo_my'));
-        self::assertTrue($registry->hasProvider('http'));
+        self::assertFalse($registry->hasProvider('http'));
+    }
+
+    /** @group security */
+    public function testHttpProviderIsRejectedAtRegistrationWithoutFallback(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => self::fail('Unexpected fallback to the default client'));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Client provider 'http' is not registered.");
+        try {
+            $registry->registerUsingProvider('http', 'reports', []);
+        } finally {
+            self::assertFalse($registry->has('reports'));
+        }
+    }
+
+    public function testApplicationCanExplicitlyInstallItsOwnHttpProvider(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerProvider(new ClientFactoryProvider('http', static fn() => new DummyClient()));
+        $registry->registerUsingProvider('http', 'reports', []);
+        self::assertInstanceOf(DummyClient::class, $registry->get('reports'));
+        self::assertFalse((new ClientRegistry())->hasProvider('http'));
     }
 
     public static function builtInClients(): iterable
@@ -36,7 +58,6 @@ final class ClientRegistryProvidersTest extends TestCase
         yield 'PostgreSQL' => ['pgsql'];
         yield 'MySQL' => ['mysql'];
         yield 'split' => ['split'];
-        yield 'HTTP' => ['http'];
     }
 
     /** @dataProvider builtInClients */
@@ -50,7 +71,6 @@ final class ClientRegistryProvidersTest extends TestCase
             'pgsql' => $registry->registerPdoPg('connection', []),
             'mysql' => $registry->registerPdoMy('connection', []),
             'split' => $registry->registerReadWrite('connection', 'primary'),
-            'http' => $registry->registerHttp('connection', []),
         };
         unset($registry);
 
@@ -58,17 +78,22 @@ final class ClientRegistryProvidersTest extends TestCase
         self::assertNull($primary->get());
     }
 
-    public function testKeepingAnHttpClientDoesNotRetainOtherConnections(): void
+    public function testAFactoryProviderSharedBetweenRegistriesDoesNotRetainOtherConnections(): void
     {
-        $registry = new ClientRegistry(dnsResolver: static fn() => ['93.184.216.34']);
-        $registry->register('primary', static fn() => new DummyClient());
-        $primary = \WeakReference::create($registry->get('primary'));
-        $registry->registerHttp('api', ['base_uri' => 'https://example.com']);
-        $api = $registry->get('api');
-        unset($registry);
+        $provider = new ClientFactoryProvider('custom', static fn(string $name, array $params) => $params['client']);
+        foreach ([new DummyClient(), new DummyClient()] as $client) {
+            $registry = new ClientRegistry();
+            $registry->register('primary', static fn() => new DummyClient());
+            $primary = \WeakReference::create($registry->get('primary'));
+            $registry->registerProvider($provider);
+            $registry->registerUsingProvider('custom', 'reports', ['client' => $client]);
+            self::assertSame($client, $registry->get('reports'));
+            $owner = \WeakReference::create($registry);
+            unset($registry);
 
-        self::assertNull($primary->get());
-        self::assertInstanceOf(Client::class, $api);
+            self::assertNull($owner->get());
+            self::assertNull($primary->get());
+        }
     }
 
     public function testCustomFactoryRemainsLazyAndReceivesNoArguments(): void
@@ -245,12 +270,11 @@ final class ClientRegistryProvidersTest extends TestCase
     {
         yield 'PostgreSQL' => [new PdoPgClientProvider(), 'pdo_pg', 'registerPdoPg'];
         yield 'MySQL' => [new PdoMyClientProvider(), 'pdo_my', 'registerPdoMy'];
-        yield 'HTTP' => [new HttpClientProvider(), 'http', 'registerHttp'];
     }
 
     /** @dataProvider builtInRegistrations */
     public function testDefaultHandlersAndExplicitProvidersUseTheSameRegistrationMethod(
-        PdoPgClientProvider|PdoMyClientProvider|HttpClientProvider $provider,
+        PdoPgClientProvider|PdoMyClientProvider $provider,
         string $key,
         string $method
     ): void {
@@ -263,32 +287,6 @@ final class ClientRegistryProvidersTest extends TestCase
         $registry = $this->getMockBuilder(ClientRegistry::class)->onlyMethods([$method])->getMock();
         $registry->expects(self::once())->method($method)->with('analytics', $params);
         $registry->registerUsingProvider($key, 'analytics', $params);
-    }
-
-    public static function httpRegistrations(): iterable
-    {
-        yield 'shared default callback' => [null];
-        yield 'shared provider instance' => [new HttpClientProvider()];
-    }
-
-    /** @dataProvider httpRegistrations */
-    public function testSharedProviderUsesTheTransportOfTheReceivingRegistry(?HttpClientProvider $provider): void
-    {
-        foreach (['one', 'two'] as $name) {
-            $transport = $this->createMock(HttpTransportInterface::class);
-            $transport->method('supportsIpPinning')->willReturn(true);
-            $transport->expects(self::once())->method('postJson')
-                ->willReturn(new HttpTransportResponse(200, json_encode(['rows' => [['name' => $name]]], JSON_THROW_ON_ERROR)));
-            $registry = new ClientRegistry($transport, static fn() => ['93.184.216.34']);
-            if ($provider !== null) {
-                $registry->registerProvider($provider);
-            }
-            $registry->registerUsingProvider('http', 'api', ['base_uri' => 'https://api.example.test']);
-            self::assertSame([['name' => $name]], $registry->get('api')->select('SELECT name'));
-            $owner = \WeakReference::create($registry);
-            unset($registry);
-            self::assertNull($owner->get());
-        }
     }
 
     public function testClusterProviderRegistersThePairAndTheRouterThroughTheContract(): void
@@ -370,7 +368,6 @@ final class ClientRegistryProvidersTest extends TestCase
     {
         yield ['pdo_pg'];
         yield ['pdo_my'];
-        yield ['http'];
     }
 
     public function testCustomProviderCanExposeCapabilities(): void

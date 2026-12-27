@@ -100,8 +100,14 @@ foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/architecture.md'
 }
 
 $runtime = $root . '/docs/en/runtime.md';
-copyExamples($runtime, ['provider.php']);
-copyExamples($root . '/docs/ru/reference/configuration.md', ['provider.php']);
+foreach (['en' => $runtime, 'ru' => $root . '/docs/ru/reference/configuration.md'] as $language => $guide) {
+    copyExamples($guide, ['provider.php']);
+    $direct = phpSnippet($guide, "->register('http',");
+    $factory = phpSnippet($guide, "->registerUsingProvider('sample_sql_adapter',");
+    file_put_contents("direct-{$language}.php", "<?php\n" . $direct);
+    file_put_contents("factory-{$language}.php", "<?php\n" . $factory);
+}
+
 $transaction = phpSnippet($runtime, '$work->transactional(static function () use ($station)');
 $write = '$station->temperature = 15;' . "\n" . '$work->flush();' . "\n";
 $transactional = str_replace($write, $transaction, $run, $replacements);

@@ -8,7 +8,7 @@
 
 ## Как забрать задачу из очереди
 
-Для примера нужна отдельная тестовая база PostgreSQL, MySQL или MariaDB. В MySQL и MariaDB используйте InnoDB. SQLite и HTTP-клиент блокировки через `lock` не поддерживают.
+Для примера нужна отдельная тестовая база PostgreSQL, MySQL или MariaDB. В MySQL и MariaDB используйте InnoDB. SQLite не поддерживает блокировки через `lock`. Для собственного клиента нужны и блокировки строк, и транзакции.
 
 ```sql
 CREATE TABLE jobs (

@@ -416,7 +416,7 @@ $files = $generator->generate($mapping)->all();
 
 ## Регистрация клиентов
 
-При настройке приложения [провайдер](configuration.md#собственный-провайдер) устанавливает фабрику. Для этого `ClientRegistrarInterface` предоставляет один метод `register()`. Встроенные провайдеры используют `BuiltInClientRegistrarInterface`, а за выбор HTTP-транспорта отвечает сам реестр. Сгенерированные классы видят только `ClientRegistryInterface` и получают готовый клиент через `get()`.
+При настройке приложения [провайдер](configuration.md#собственный-провайдер) устанавливает фабрику. Для этого `ClientRegistrarInterface` предоставляет один метод `register()`. Встроенные провайдеры `pdo_pg` и `pdo_my` регистрируют подключения PDO через `BuiltInClientRegistrarInterface`. Сгенерированные классы видят только `ClientRegistryInterface` и получают готовый клиент через `get()`.
 
 `ClientProviderInterface::register()` принимает `ClientRegistrationInterface`. Он объединяет оба интерфейса регистрации и даёт доступ к `registerReadWrite()`. Реализация может принимать более общий `ClientRegistrarInterface`, если ей достаточно `register()`. Собственный клиент может реализовать `ProviderCapabilitiesProvider` и указать `dialect` в `ProviderCapabilities`. Поддержка отдельных функций зависит от сервера и проверяется у клиента.
 

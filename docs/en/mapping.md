@@ -57,7 +57,7 @@ Write `#{id} AS id` with a space and put the whole path inside the braces, as in
 
 Use `CAST(#{id} AS INTEGER)` for portable casts. When SQLite is a possible target, including in `auto`, the compiler rejects `#{id}::int` and `#{id}(arg)`. SQLite reads the suffix as part of the parameter name and can write `NULL` even when the update reports success.
 
-This check also applies when a `raw` substitution supplies the suffix at runtime. In automatic mode a client without a declared dialect, including an HTTP gateway, follows the SQLite rule. Select a fixed dialect only when it matches the remote database.
+This check also applies when a `raw` substitution supplies the suffix at runtime. In automatic mode a client without a declared dialect follows the SQLite rule. Select a fixed dialect only when it matches the target database.
 
 Mapper SQL rejects positional markers such as `?` and `?1`. Declare inputs with `#{name}`. For PostgreSQL casts such as `#{id}::int` and JSON operators select `--dialect pg`. Double a question mark in an operator for PDO, as in `payload ?? #{key}`. Question marks in strings and comments remain literal.
 

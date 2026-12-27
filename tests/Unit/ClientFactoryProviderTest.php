@@ -81,31 +81,31 @@ final class ClientFactoryProviderTest extends TestCase
     {
         $other = new ClientRegistry();
         $registry = new ClientRegistry();
-        $registry->registerUsingProvider('http', 'before', []);
+        $registry->registerUsingProvider('pdo_pg', 'before', ['logger' => 42]);
         $client = $this->createStub(Client::class);
-        $provider = new ClientFactoryProvider(' HTTP ', static fn(string $name, array $params) => $client);
+        $provider = new ClientFactoryProvider(' PDO_PG ', static fn(string $name, array $params) => $client);
         $registry->registerProvider($provider);
-        $registry->registerUsingProvider('http', 'after', []);
+        $registry->registerUsingProvider('pdo_pg', 'after', []);
         self::assertSame($client, $registry->get('after'));
 
         foreach ([$other, new ClientRegistry()] as $independent) {
-            $independent->registerUsingProvider('http', 'before', []);
-            $this->assertBuiltInHttpValidation($independent);
+            $independent->registerUsingProvider('pdo_pg', 'before', ['logger' => 42]);
+            $this->assertBuiltInPdoValidation($independent);
         }
-        $this->assertBuiltInHttpValidation($registry);
+        $this->assertBuiltInPdoValidation($registry);
 
         $owner = \WeakReference::create($registry);
         unset($registry);
         self::assertNull($owner->get());
     }
 
-    private function assertBuiltInHttpValidation(ClientRegistry $registry): void
+    private function assertBuiltInPdoValidation(ClientRegistry $registry): void
     {
         try {
             $registry->get('before');
-            self::fail('The original HTTP factory must still validate the endpoint');
+            self::fail('The original PDO factory must still validate the logger');
         } catch (\RuntimeException $error) {
-            self::assertStringContainsString('base_uri is required', $error->getMessage());
+            self::assertSame("Invalid PDO logger for 'before': expected callable.", $error->getMessage());
         }
     }
 

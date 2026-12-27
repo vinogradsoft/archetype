@@ -6,7 +6,7 @@ For a bug report, include the PHP version, the database driver, a small mapper, 
 
 For an external contribution, fork `vinogradsoft/archetype` and create a branch from the latest upstream `develop`.
 
-Use PHP 8.4 or later with DOM, cURL, PDO, PDO SQLite and the extensions required by PHPUnit. Install Composer 2.2 or later. Neither PHPStan profile needs a running cache server or `ext-memcached`.
+Use PHP 8.4 or later with DOM, Tokenizer, PDO, PDO SQLite and the extensions required by PHPUnit. Install Composer 2.2 or later. Neither PHPStan profile needs a running cache server or `ext-memcached`.
 
 ```sh
 composer install
@@ -104,7 +104,7 @@ Keep credentials, local configuration and generated code out of patches.
 
 ## Verify the package
 
-The [CI workflow](.github/workflows/ci.yml) checks the archive on PHP 8.4, 8.5 and 8.6. Run the same check with Bash, Git, Composer, `diff` and PDO SQLite.
+The [CI workflow](.github/workflows/ci.yml) checks the archive on PHP 8.4, 8.5 and 8.6 without `ext-curl`, separately from the development tools. Run the same check with Bash, Git, Composer, `diff` and PDO SQLite. To reproduce the CI environment, confirm that `php -m` omits `curl` and use that PHP for Composer too.
 
 ```sh
 bash tests/Package/verify.sh

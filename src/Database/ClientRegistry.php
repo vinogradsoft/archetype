@@ -20,14 +20,8 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrationInter
     /** @var array<string, array<string, true>> Live factory calls, in dependency order. */
     private array $resolving = [];
 
-    private readonly HttpClientFactory $httpFactory;
-
-    public function __construct(
-        ?HttpTransportInterface $sharedHttp = null,
-        ?callable $dnsResolver = null
-    )
+    public function __construct()
     {
-        $this->httpFactory = new HttpClientFactory($sharedHttp, $dnsResolver);
         $this->registerDefaultProviders();
     }
 
@@ -224,20 +218,6 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrationInter
     }
 
     /**
-     * $httpCfg:
-     *   headers  (array<string,string>)
-     *   oauth?   [
-     *      token_url, client_id, client_secret, extra_form? (scope/audience...),
-     *   ]
-     * @param array<string,mixed> $httpCfg
-     */
-    #[\Override]
-    public function registerHttp(string $name, array $httpCfg): void
-    {
-        $this->define($name, static fn(self $registry): Client => $registry->httpFactory->create($name, $httpCfg));
-    }
-
-    /**
      * @template T
      * @param string[] $clientNames
      * @param callable(array<string,Client>):T $fn
@@ -298,7 +278,7 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrationInter
         static $defaults = null;
         if ($defaults === null) {
             $defaults = [];
-            foreach ([new PdoPgClientProvider(), new PdoMyClientProvider(), new HttpClientProvider()] as $provider) {
+            foreach ([new PdoPgClientProvider(), new PdoMyClientProvider()] as $provider) {
                 $defaults[$provider->key()] = $provider;
             }
         }

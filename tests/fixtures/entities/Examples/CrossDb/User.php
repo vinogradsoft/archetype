@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Examples\CrossDbHttp;
+namespace Archetype\Examples\CrossDb;
 
 final class User
 {

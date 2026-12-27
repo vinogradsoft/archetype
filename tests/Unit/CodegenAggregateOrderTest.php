@@ -61,16 +61,16 @@ final class CodegenAggregateOrderTest extends TestCase
 
     public function testAggregateOrderForCrossDbExample(): void
     {
-        $path = ProjectRoot::path('tests/fixtures/xml/examples/cross-db-http.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/examples/cross-db.xml');
 
         $this->assertFileExists($path);
         $mapping = (new MappingCompiler())->compileFile($path);
         $plan = new AggregateOrderPlan([$mapping->mapper]);
         $order = $plan->priorities;
 
-        $user = 'Archetype\\Examples\\CrossDbHttp\\User';
-        $invoice = 'Archetype\\Examples\\CrossDbHttp\\Invoice';
-        $profile = 'Archetype\\Examples\\CrossDbHttp\\Profile';
+        $user = 'Archetype\\Examples\\CrossDb\\User';
+        $invoice = 'Archetype\\Examples\\CrossDb\\Invoice';
+        $profile = 'Archetype\\Examples\\CrossDb\\Profile';
 
         $this->assertArrayHasKey($user, $order);
         $this->assertArrayHasKey($invoice, $order);

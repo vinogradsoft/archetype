@@ -18,7 +18,6 @@
   "require": {
     "php": ">=8.4",
     "composer-runtime-api": "^2.2",
-    "ext-curl": "*",
     "ext-dom": "*",
     "ext-pdo": "*",
     "ext-tokenizer": "*",

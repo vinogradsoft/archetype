@@ -68,7 +68,7 @@ When upgrading from a build that injected maps on first use, [migrate the factor
 
 ## Try it locally
 
-The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, cURL, Tokenizer and PDO SQLite. Composer installs Archetype from GitHub.
+The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, Tokenizer and PDO SQLite. Composer installs Archetype from GitHub.
 
 ```sh
 git clone https://github.com/vinogradsoft/archetype-examples.git
@@ -79,7 +79,7 @@ composer demo
 
 You should see `12` and then `15`. To see what `flush()` does, comment out just that line in [run.php](https://github.com/vinogradsoft/archetype-examples/blob/main/run.php) and run `composer demo` again. The second query now reads `12` from SQLite.
 
-The demo uses the revision in its own `composer.lock`. If you update it to a build that requires `SessionContext`, use the shared context shown above in `run.php` and rerun `composer demo` to regenerate the classes.
+The demo uses the revision in its own `composer.lock`. Older revisions with the built-in SQL gateway also require cURL. If you update it to a build that requires `SessionContext`, use the shared context shown above in `run.php` and rerun `composer demo` to regenerate the classes.
 
 Build the same application step by step [in English](docs/en/getting-started.md) or [на русском](docs/ru/tutorials/getting-started.md).
 

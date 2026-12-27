@@ -218,7 +218,7 @@ Finish consuming a managed stream within the transaction or savepoint that opene
 
 ### More than one connection
 
-Use `withTransaction()` with transactional clients only. The coordinator rejects clients such as HTTP that report no database transaction support. Before committing the first connection, it checks every participant's scope ID and looks for known failures such as a PostgreSQL statement error caught by application code. Commits run sequentially. A subsequent failure can still leave a partial commit.
+Use `withTransaction()` with transactional clients only. The coordinator rejects any executor that reports `supportsTransactions() === false` before opening the first transaction. Before committing the first connection, it checks every participant's scope ID and looks for known failures such as a PostgreSQL statement error caught by application code. Commits run sequentially. A subsequent failure can still leave a partial commit.
 
 Inside a multi-client bulk operation, map changes made by a generated mapper follow the query connection's savepoint. Rolling it back restores those entries immediately. Bulk synchronization skips changes already applied by the mapper.
 
@@ -332,7 +332,7 @@ When the graph handles every object of a type in `persistAll()`, the graph contr
 
 ## Connect to a server database
 
-For a server database, `registerPdoPg()` and `registerPdoMy()` create named PostgreSQL and MySQL clients. Provide connection settings from the application environment. Choose a matching client name in the mapping when using multiple connections.
+The built-in providers are `pdo_pg` for PostgreSQL and `pdo_my` for MySQL and MariaDB. Use `registerPdoPg()` or `registerPdoMy()` to register a named connection. Provide connection settings from the application environment. Choose a matching client name in the mapping when using multiple connections.
 
 ### Read replicas and connection changes
 
@@ -370,7 +370,7 @@ transaction ends.
 `lockWait="skip_locked"` skips busy rows, so a queue can appear empty while
 another worker holds the remaining jobs. See the [two-worker example](../ru/reference/pessimistic-locking.md).
 PostgreSQL and MySQL 8.4 use `FOR SHARE`. MariaDB uses `LOCK IN SHARE MODE`.
-SQLite and HTTP clients do not support this mapping option.
+SQLite does not support this mapping option. A custom client must support both row locks and transactions.
 
 ### What a locking read can refresh
 
@@ -648,73 +648,36 @@ SQL and cache loggers are diagnostic observers. Their exceptions cannot turn a c
 
 Leave the caller's transaction and savepoints open in a PDO query logger. If a logger changes the current scope, the client raises `LogicException` before returning a successful result or completing a fully consumed cursor. A logger may open and close its own savepoint. If the SQL itself fails, the original database exception takes precedence.
 
-## Configure an HTTP gateway
+## Migrate from the built-in SQL gateway
 
-The gateway receives SQL and bindings by POST. Check the same configuration you register. The production policy checks the settings without making a request.
+Archetype no longer ships the HTTP gateway client, its OAuth client or the `http` provider. The package no longer requires `ext-curl`. Remove `sharedHttp` and `dnsResolver` from the `ClientRegistry` constructor. Replace `registerHttp()` in your application setup.
+
+You can keep `client="http"` in XML. The mapper looks up a **connection name**. Only application setup uses a **provider key**. If `$catalog` is your implementation of [`Client`](../../src/Database/Client.php), register it under the original name.
 
 ```php
-$config = [
-    'base_uri' => 'https://api.example.org',
-    'host_allowlist' => ['api.example.org'],
-    'strict_dns_resolution' => true,
-    'allow_private_network' => false,
-    'headers' => ['X-Service' => 'orders'],
-    'max_response_bytes' => 4 * 1024 * 1024,
-];
-\Archetype\Database\HttpClientPolicy::assertProductionSafe($config, 'orders');
-$clients = new \Archetype\Database\ClientRegistry();
-$clients->registerHttp('orders', $config);
+use Archetype\Database\Client;
+use Archetype\Database\ClientRegistry;
+
+$clients = new ClientRegistry();
+$clients->register('http', static fn(): Client => $catalog);
 ```
 
-Production requires HTTPS and a nonempty list covering both the gateway and any OAuth token endpoint. The factory also accepts an omitted or empty list, which leaves host selection unrestricted by that list. Use an array or a comma-separated string such as `api.example.org,auth.example.org`. Names are case-insensitive. Empty entries and duplicates are ignored. Spaces around a name, control characters and wildcards are rejected.
+For lazy creation from configuration, use a [client factory](#register-a-client-factory) instead. Here the application supplies `$openClient`, a callable that takes the connection name and settings and returns a `Client`.
 
-HTTP flags accept booleans, numeric 0 and 1 and the strings `0`, `1`, `false`, `true`, `no`, `yes`, `off` and `on` regardless of case. An unknown value is an error. Without an override the flags default to `false`, including when set to `null`.
+```php
+use Archetype\Database\ClientFactoryProvider;
+use Archetype\Database\ClientRegistry;
 
-The native transport requires an absolute HTTP or HTTPS URI with a host. The client and transport check header names and reject CR, LF and NUL in values. After a 401 response, the client checks the refreshed Authorization header before sending it. For `/update` and `/delete`, the client uses `rowCount`, then `affected`, then zero. A `rowCount` of zero wins.
+$clients = new ClientRegistry();
+$clients->registerProvider(new ClientFactoryProvider('sample_sql_adapter', $openClient));
+$clients->registerUsingProvider('sample_sql_adapter', 'http', ['source' => 'catalog']);
+```
 
-Archetype's error messages omit user information, the query string and the fragment from the request URI. They also escape line breaks. Keep credentials out of paths. A third-party exception in the cause chain can contain its own unfiltered text.
+A fresh registry has only `pdo_my` and `pdo_pg`. Calling `registerUsingProvider('http', …)` without installing that provider throws `RuntimeException` during registration. No SQL runs and there is no fallback to `default`. Changing only the registration requires no mapper regeneration.
 
-### Limit each response body
+The application chooses the destinations for SQL and bindings and decides which service may receive credentials. Infrastructure operators enforce outbound network restrictions. Your client handles authentication, timeouts, response limits and retries. A client without database transactions can return a `NoopTransactionExecutor` from `getTransactionManager()`. Its logical scopes cannot roll back a request sent to another service.
 
-`max_response_bytes` accepts an integer from 1 to 67,108,864. The default is 4 MiB (4,194,304 bytes). The limit includes the complete JSON envelope and applies separately to each data, OAuth and error response, even without a `Content-Length` header. A body exactly at the limit is accepted. The native transport stops before appending an overflowing chunk. `Archetype\Database\HttpResponseTooLarge` stops processing before status handling, JSON decoding, token refresh or retries. An oversized token response supplies no token and no data request follows. A write may already have reached the gateway. Check its outcome before resubmitting it.
-
-Allow memory for both the body and the decoded PHP values. The decoded size depends on the structure of the rows. `selectStream()` still buffers a complete HTTP response. For large results, request pages with a stable order and a bounded row count, for example `WHERE id > #{lastId} ORDER BY id LIMIT 500`. Select only the columns you need.
-
-### Address selection for API and OAuth
-
-Use IP literals or DNS names with nonempty labels of at most 63 ASCII letters, digits or hyphens. A label must start and end with a letter or digit. For example, `api-2.example.org` is valid and `-api.example.org` is invalid. These rules apply to `base_uri`, `oauth.token_url`, `host_allowlist` and native address pinning.
-
-`registerHttp()` stores a factory. The first `get('orders')` checks the endpoints and the selected transport. Each POST, including retries, may connect only to an IP approved for that attempt when pinning is required. The client checks the gateway before fetching or refreshing a token. It checks `oauth.token_url` separately before each token request. If either check fails, the client sends neither POST for that attempt.
-
-| `allow_private_network` | `strict_dns_resolution` | First `get()` | Each POST |
-| --- | --- | --- | --- |
-| `false` | `false` (default) | Allow an empty DNS answer. Reject any private or reserved address. | Require a nonempty checked list and pin it. |
-| `false` | `true` | Require a nonempty list without private or reserved addresses. | Apply the same rule and pin the result. |
-| `true` | `false` | Check the URI and host only. | Delegate address selection to the transport. |
-| `true` | `true` | Require an address. Private networks are allowed. | Require and pin a nonempty list, including for internal hosts. |
-
-Every row enforces a configured nonempty `host_allowlist` for both hosts. A known numeric address bypasses DNS and still follows the address policy. A numeric host with a final dot is invalid. With private networks disabled, the client rejects `localhost` and checks each address with `FILTER_FLAG_GLOBAL_RANGE` and PHP's private and reserved range filters. The policy also excludes multicast, shared address space, translation prefixes such as NAT64 and documentation ranges. It accepts only global unicast IPv6 addresses in `2000::/3`. A single disallowed answer rejects the whole set. Production also requires `strict_dns_resolution=true`, `allow_private_network=false` and `oauth.include_error_body_in_exception=false`.
-
-Endpoint and transport errors omit credentials, query strings and fragments. An unparseable URI, a missing authority or an ambiguous `@` in the path produces `<redacted>`.
-
-The registry chooses the first applicable transport below. `HttpClientPolicy::assertProductionSafe()` can check an explicit transport's declared capability without resolving DNS. Only the registry knows its shared client. Treat that declaration and the implementation of external I/O as part of your application's trust boundary.
-
-| Source in selection order | Connection guarantee |
-| --- | --- |
-| `transport` implementing `HttpTransportInterface` | Receives the checked IPs on each call. A pinned mode requires `supportsIpPinning()` to return `true`. |
-| `new ClientRegistry(sharedHttp: $client)` | The shared client must implement `HttpTransportInterface` and follows the same pinning rule. |
-| No supplied client | `NativeHttpTransport` sets [`CURLOPT_RESOLVE`](https://curl.se/libcurl/c/CURLOPT_RESOLVE.html) for the original host and port and [disables proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html) on pinned requests. These rules also apply to a supplied native transport. |
-
-The transport must disable redirects, preserve error bodies within the limit, honor timeouts and verify TLS. When a mode requires pinning, the registry refuses transports without that capability during client creation.
-
-### Upgrading HTTP integrations
-
-- If an empty DNS answer used to fall through to the HTTP library, make the name resolvable before the first call. For a custom lookup, pass `dnsResolver: $resolver` to `ClientRegistry`. Return an array of IP strings or `[]` for no answer. A thrown exception or invalid answer, including `false`, raises a sanitized `RuntimeException` even in non-strict mode when the resolver runs.
-- Remove `http_client` and `ObjectHttpTransportBridge`. A generic `post()` returning an already buffered body cannot enforce a read limit. Use the built-in transport or implement `HttpTransportInterface` and supply it as `transport` or `sharedHttp`. Review proxy requirements without relaxing the address policy.
-- Implement `supportsIpPinning(): bool` and add a fifth parameter `?array $pinnedIps = null` to both `postJson()` and `postForm()`. Only `null` delegates resolution. Reject an empty or unsupported list before sending. Keep the original Host and TLS server name, prohibit redirects and never let a proxy, another lookup or a pooled connection select an address outside the list.
-- Add the sixth parameter `int $maxResponseBytes = HttpTransportResponse::DEFAULT_MAX_BYTES` to both methods. Count bytes as they arrive, after any decompression. Stop before accepting a chunk that exceeds the remaining budget and throw `new HttpResponseTooLarge($maxResponseBytes)`. Preserve this exception in decorators. The client checks the returned string before processing it. Only the transport can bound its own buffering. A custom `curlPerformer` must apply the provided options, feed `CURLOPT_WRITEFUNCTION`, stop on a short write and return just the integer HTTP status.
-- When constructing `HttpClient` and `OAuth2ClientCredentialsTokenProvider` directly, pass the same `maxResponseBytes` to both.
-- For low-level use, replace the native `resolveProvider` and per-request callbacks with one `HttpSecurityValidator` configured at construction for both `HttpClient` and `OAuth2ClientCredentialsTokenProvider`. Use `validateHttpEndpoint($field, $uri)` at setup and `requestIps($field, $uri)` for a send. Direct calls without a validator or without pinned IPs leave the corresponding policy to the caller.
+For an API that accepts a city ID instead of SQL, call the API from the application after a local lookup misses. The application decides how to handle a failure and whether to save the response.
 
 ## Register a client factory
 
@@ -752,7 +715,7 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 `registerUsingProvider()` installs the factory. The first `get('reports')` calls it with the client name and parameters. The second call reuses the connection, so it can read the in-memory table. Replacing a provider affects future registrations in that registry. Register the same client name again to replace an existing connection.
 
-A provider that installs several factories can implement `ClientProviderInterface`. Its `register()` method takes a `ClientRegistrationInterface` which includes `registerReadWrite()`. If the implementation only needs to register a factory, it can accept the narrower set of operations in `ClientRegistrarInterface`. Built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Generated code retrieves clients through `ClientRegistryInterface::get()`.
+A provider that installs several factories can implement `ClientProviderInterface`. Its `register()` method takes a `ClientRegistrationInterface` which includes `registerReadWrite()`. If the implementation only needs to register a factory, it can accept the narrower set of operations in `ClientRegistrarInterface`. Built-in providers accept `BuiltInClientRegistrarInterface` for PDO registration. Generated code retrieves clients through `ClientRegistryInterface::get()`.
 
 For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Sql\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant. A [scoped read](mapping.md#filter-rows-for-each-organisation) with `policyScopeParam` then requires portable SQL in both the query and the provider's predicate.
 

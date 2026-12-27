@@ -21,55 +21,12 @@ final class ExceptionMessageSanitizer
         return SingleLine::format($value, $maxLen);
     }
 
-    public static function policyLabel(string $value): string
-    {
-        return SingleLine::format($value, 128);
-    }
-
     /**
      * Sanitize (single-line), redact common secrets and truncate.
      */
     public static function sanitizeAndRedactSecrets(string $value, int $maxLen = 512): string
     {
         return self::sanitizeOneLine(self::redactSecrets($value), $maxLen);
-    }
-
-    public static function requestError(string $message, string $uri): string
-    {
-        return self::requestDetail($message, $uri, self::redactUriForExceptionMessage($uri));
-    }
-
-    public static function transportError(string $message, string $uri): string
-    {
-        $safeUri = self::redactUriForExceptionMessage($uri);
-        return "HTTP request failed ({$safeUri}): " . self::requestDetail($message, $uri, $safeUri);
-    }
-
-    private static function requestDetail(string $message, string $uri, string $safeUri): string
-    {
-        // Redacting a token or truncating first can prevent a match and leave userinfo in the message.
-        return self::sanitizeAndRedactSecrets(str_replace($uri, $safeUri, $message));
-    }
-
-    /**
-     * Redact URIs for exception messages to avoid leaking secrets via query/userinfo.
-     */
-    public static function redactUriForExceptionMessage(string $uri): string
-    {
-        $uri = trim($uri);
-        if ($uri === '') {
-            return '<empty>';
-        }
-
-        $parts = parse_url($uri);
-        // Malformed userinfo can be parsed as a scheme or split across host and path.
-        if (!isset($parts['scheme'], $parts['host']) || $parts['host'] === ''
-            || str_contains($parts['path'] ?? '', '@')) {
-            return '<redacted>';
-        }
-        $origin = strtolower($parts['scheme'] . '://' . $parts['host']);
-        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
-        return self::sanitizeOneLine($origin . $port . ($parts['path'] ?? ''));
     }
 
     public static function redactSecrets(string $value): string

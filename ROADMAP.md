@@ -27,10 +27,6 @@ For what works today, see the [documentation](docs/en/index.md) and [changelog](
 - Let authors declare one converter for both reading and writing while keeping separate conversions available.
 - Let value objects serve as identifiers without requiring `__toString()` to produce the database key.
 
-### Remove the built-in HTTP client for SQL gateways
-
-Drop the `http` provider, its token handling and the package requirement for `ext-curl`. Applications using the gateway will need to [register their own client](docs/en/runtime.md#register-a-client-factory). PDO, read replicas and named connections remain part of the core.
-
 ## How we will check the release
 
 We will install the package in a clean application and run the examples. We will check SQL, bindings, query counts, transactions and cache behaviour across the [CI matrix](.github/workflows/ci.yml) and publish migration steps for changes to mappings, registration and generated classes.
