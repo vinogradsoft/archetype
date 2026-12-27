@@ -29,9 +29,9 @@ final class CodegenPolicyScopeIntegrationTest extends TestCase
         $this->assertStringContainsString("FROM posts WHERE status = 'published'", $methodBlock);
         $this->assertSame(1, substr_count($methodBlock, 'appendWhereClause('));
         $this->assertStringContainsString('$__policyScope = $scope->providePolicyScope();', $methodBlock);
-        $this->assertStringContainsString('appendWhereClause($sql, $__policyWhere)', $methodBlock);
+        $this->assertStringContainsString('appendWhereClause($sql, $__policyWhere, dialect: $__syntax)', $methodBlock);
         $this->assertStringContainsString('foreach ($__policyBind as $__k => $__v)', $methodBlock);
-        $this->assertStringContainsString('$paginationResult = $page->apply($sql, $bind);', $methodBlock);
+        $this->assertStringContainsString('$paginationResult = $page->apply($sql, $bind, dialect: $__syntax);', $methodBlock);
     }
 }
 

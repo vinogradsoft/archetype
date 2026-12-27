@@ -42,10 +42,10 @@ final class CodegenCollectionCacheDetachLookupRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findUsers(7);
-        $oldKey = self::collectionKey(['userId' => 7]);
+        $oldKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 7]);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['userId' => 99]);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 99]);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $project = new \Archetype\Codegen\Relations\ExampleDetachLookupCache\Project();
@@ -70,10 +70,10 @@ final class CodegenCollectionCacheDetachLookupRuntimeTest extends TestCase
         $mapper = $this->createMapper($client, $collectionRegion);
 
         $mapper->findUsers(7);
-        $userSevenKey = self::collectionKey(['userId' => 7]);
+        $userSevenKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 7]);
         self::assertArrayHasKey($userSevenKey, $collectionRegion->items());
 
-        $userEightKey = self::collectionKey(['userId' => 8]);
+        $userEightKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 8]);
         $collectionRegion->put($userEightKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $projectTen = new \Archetype\Codegen\Relations\ExampleDetachLookupCache\Project();
@@ -99,11 +99,6 @@ final class CodegenCollectionCacheDetachLookupRuntimeTest extends TestCase
             \Archetype\Codegen\Relations\ExampleDetachLookupCache\ExampleDetachLookupCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

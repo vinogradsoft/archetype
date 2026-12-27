@@ -19,7 +19,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-mapper' => [
                 'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserMapper.php',
-                '32ae35361f622a8fbb50aa08dcc40728bb7246067cd86335f40b68dbdde4d47e',
+                'f5274407ba6a183bfa6473671ff5ddd0ec40d406143672c130297b95b5c8c12c',
             ],
             'v1-user-data-access' => [
                 'tests/fixtures/xml/domain/user.xml',
@@ -29,7 +29,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-post-mapper' => [
                 'tests/fixtures/xml/domain/post.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                'dcfd83f0402b3ca1153c648601a92e362bef5a0b176fc956fa1b51880674e39a',
+                'ef65da5d039a2e9dc0cb313a1f7313bbaa894b875a41fc5aef195efc845141b6',
             ],
             'v1-comment-mapper' => [
                 'tests/fixtures/xml/domain/comment.xml',

@@ -260,7 +260,7 @@ final class CodegenCollectionCacheDirectTest extends TestCase
         }
     }
 
-    public function testLinkAndUnlinkEvictTheRespectiveUserLists(): void
+    public function testLinkAndUnlinkClearTheRegionForAnUnprovenJoin(): void
     {
         $this->db->update('CREATE TABLE user_projects (user_id INTEGER, project_id INTEGER)');
         $this->db->insert('INSERT INTO user_projects VALUES (8, 43)');
@@ -278,16 +278,17 @@ final class CodegenCollectionCacheDirectTest extends TestCase
         $mapper->linkUserProject($user, $project);
         self::assertSame(0, $this->logger->summary()['evictions']);
         self::assertTrue($tx->commit());
-        self::assertSame(1, $this->logger->summary()['evictions']);
+        self::assertSame(1, $this->logger->summary()['regionEvictions']);
         self::assertFalse($mapper->containsCollection($relation, ['userId' => 7]));
-        self::assertTrue($mapper->containsCollection($relation, ['userId' => 8]));
+        self::assertFalse($mapper->containsCollection($relation, ['userId' => 8]));
+        $this->cacheProjectLists($registry, $relation);
 
         MapperHelper::assignKey($user, 'id', 8);
         self::assertSame(1, $mapper->unlinkUserProjects($user));
         self::assertSame([['user_id' => 7, 'project_id' => 42]], $this->db->select('SELECT * FROM user_projects'));
         self::assertFalse($mapper->containsCollection($relation, ['userId' => 8]));
-        self::assertSame(2, $this->logger->summary()['evictions']);
-        self::assertSame(0, $this->logger->summary()['regionEvictions']);
+        self::assertSame(0, $this->logger->summary()['evictions']);
+        self::assertSame(2, $this->logger->summary()['regionEvictions']);
     }
 
     public function testDeleteByScalarOwnerKeepsBothListsOnRollback(): void

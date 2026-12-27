@@ -25,6 +25,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\CachePublication;
+use Test\Support\CollectionOwners;
 use Test\Support\CollectionUpsert;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -296,6 +297,57 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
             self::assertNull($a->get('1'));
             self::assertSame('other', $b->get('1'));
         }
+    }
+
+    /**
+     * @group security
+     * @dataProvider sharedBackends
+     */
+    public function testCollectionOwnersAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        foreach (['owners' => false, 'floats' => true] as $prefix => $floatBatch) {
+            $namespace = $this->namespace($prefix);
+            CollectionOwners::checkMove(
+                $this->connectedFactory($backend, $factory, $namespace),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $floatBatch,
+            );
+        }
+    }
+
+    /**
+     * @group security
+     * @dataProvider sharedBackends
+     */
+    public function testBatchComparisonAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        foreach (['INTEGER' => [1, '01'], 'TEXT COLLATE NOCASE' => ['APR', 'apr']] as $type => [$stored, $alternate]) {
+            $db = new PdoClient(new SqliteAccess([]));
+            $db->update('CREATE TABLE owners (seq INTEGER PRIMARY KEY, owner_key)');
+            $db->update("CREATE TABLE members (id INTEGER PRIMARY KEY, owner_key $type)");
+            $namespace = $this->namespace('comparison');
+            CollectionOwners::checkBatchComparison(
+                $db,
+                $this->connectedFactory($backend, $factory, $namespace),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $stored, $alternate, true,
+            );
+        }
+    }
+
+    /**
+     * @group security
+     * @dataProvider sharedBackends
+     */
+    public function testCompositeFloatBatchAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        $namespace = $this->namespace('rated');
+        CollectionOwners::checkRatedBatch(
+            new PdoClient(new SqliteAccess([])),
+            $this->connectedFactory($backend, $factory, $namespace),
+            $this->connectedFactory($backend, $factory, $namespace),
+            'TEXT COLLATE NOCASE', 'apr', true,
+        );
     }
 
     /** @dataProvider sharedBackends */

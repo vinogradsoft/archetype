@@ -48,6 +48,14 @@ PHP;
             $id[$column] = $row[$column] ?? null;
         }
 
+        // A restored column can be the argument of another collection. Shared
+        // stores using serialize() may round doubles at low serialize_precision.
+        $floats = [];
+        foreach ($row as $column => $value) {
+            if (is_float($value)) {
+                $floats[$column] = pack('E', $value);
+            }
+        }
         return [
             'row' => $row,
             'meta' => [
@@ -55,6 +63,7 @@ PHP;
                 'key' => $key,
                 'source' => $source,
                 'projection' => $config['projections'][$source]['signature'],
+                'floats' => $floats,
                 'id' => $id,
                 'disc' => $config['discriminatorColumn'] === null ? null : ($row[$config['discriminatorColumn']] ?? null),
                 'ver' => $config['versionColumn'] === null ? null : ($row[$config['versionColumn']] ?? null),
@@ -82,6 +91,15 @@ PHP;
         if ($projection === null || ($meta['projection'] ?? null) !== $projection['signature']
             || array_diff_key($projection['required'], $row) !== []) {
             return null;
+        }
+        foreach ($row as $column => $value) {
+            if (is_float($value)) {
+                $bytes = $meta['floats'][$column] ?? null;
+                if (!is_string($bytes) || strlen($bytes) !== 8) {
+                    return null;
+                }
+                $row[$column] = unpack('E', $bytes)[1];
+            }
         }
         $id = $meta['id'] ?? null;
         if (!is_array($id) || count($id) !== count($config['idColumns'])) {

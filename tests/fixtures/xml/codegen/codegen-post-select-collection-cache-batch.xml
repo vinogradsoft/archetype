@@ -24,7 +24,7 @@
       property="comments"
       select="findCommentsByPost"
       selectBatchId="findCommentsByPosts"
-      batch="true"
+      batch="true" keyComparison="exactInteger"
       column="post_id"
       cacheUsage="read_only"
       cacheRegion="posts.comments"

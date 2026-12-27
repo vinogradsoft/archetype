@@ -159,7 +159,7 @@ public function setPosts(array $posts): void
   <id property="id" column="id" cast="int"/>
   <result property="name" column="name"/>
   <collection property="posts" select="postsByAuthor"
-              column="user_id" batch="true" batchChunk="100"/>
+              column="user_id" batch="true" keyComparison="exactInteger" batchChunk="100"/>
 </resultMap>
 ```
 

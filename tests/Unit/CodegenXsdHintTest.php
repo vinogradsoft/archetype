@@ -71,6 +71,25 @@ final class CodegenXsdHintTest extends TestCase
         (new MappingCompiler())->validateXml($xml);
     }
 
+    /** @group security */
+    public function testOnlyTheCompilerCanCompareActivePolicyArguments(): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="App\Docs" tenantColumn="org_id" tenantParam="__scope" globalFilter="active = #{__scope}">
+              <select id="read" resultType="array">SELECT id FROM docs</select>
+            </mapper>
+            XML;
+        // XSD 1.0 cannot resolve SQL paths or decide which inherited filters apply to a method.
+        $disabled = str_replace('<select ', '<select applyGlobalFilter="false" ', $xml);
+        $this->assertSchema($disabled, true);
+        $this->assertSchema($xml, true);
+        $compiler = new MappingCompiler();
+        self::assertSame(['p__scope' => '__scope'], $compiler->compileXml($disabled)->select('read')->sql->primary->bindings);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("parameter '__scope'");
+        $compiler->validateXml($xml);
+    }
+
     public static function namespaces(): iterable
     {
         yield 'one segment' => ['Reports', 'Reports'];
@@ -275,6 +294,18 @@ XML;
         $this->assertSchema($xml, true);
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage("tenantColumn 'org_id' in upsertConflict");
+        (new MappingCompiler())->validateXml($xml);
+    }
+
+    /** @group security */
+    public function testOnlyTheCompilerCanCompareUpsertUpdatesWithCreationColumns(): void
+    {
+        $source = file_get_contents(ProjectRoot::path('tests/fixtures/xml/examples/tenant-upsert.xml'));
+        $xml = str_replace('upsertUpdate="note,updated_by"', 'upsertUpdate="note,updated_by,CREATED_BY"', $source);
+        // XSD 1.0 checks the list syntax. Only PHP can match its members to the mapper's audit roles.
+        $this->assertSchema($xml, true);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("auditCreatedByColumn 'created_by' from upsertUpdate in 'put'");
         (new MappingCompiler())->validateXml($xml);
     }
 
@@ -497,6 +528,11 @@ XML;
             ['column="id" lazy="1" collectionClass=" \ArrayObject " backref=" parent "', true],
             ['column="id" cacheUsage="CACHE-read only" cacheRegion="notes"', true],
             ['column="id" cacheUsage="partial"', false],
+            ['column="id" batch="true" batchPositionColumn=" list_pos "', true],
+            ['column="id" keyComparison="exactInteger"', true],
+            ['column="id" keyComparison="Integer"', false],
+            ['column="id" batch="true" batchPositionColumn="p.list_pos"', false],
+            ['column="id" batch="true" batchPositionColumn=""', false],
             ['column="id" batch="yes"', false],
             ['column="id" lazy="on"', false],
             ['column="id" batch="true" batchParam="id.list"', false],

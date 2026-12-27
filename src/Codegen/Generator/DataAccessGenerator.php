@@ -189,6 +189,16 @@ PHP;
             }
             array_push($lines, ...$options);
         }
+        if ($plan->checkMySqlPolicyQuotes) {
+            $check = "\\Archetype\\Sql\\SqlBoundaries::assertMySqlPolicyQuotes({$context->sql}, '{$methodName}');";
+            if ($plan->useClientSyntax) {
+                $lines[] = "if ({$context->syntax} === 'mysql' || {$context->syntax} === 'portable') {";
+                $lines[] = "    {$check}";
+                $lines[] = "}";
+            } else {
+                $lines[] = $check;
+            }
+        }
         $execution = $statement instanceof CompiledDml && $statement->bulkParam !== null
             ? $this->renderBulkExecution($statement, $context, $bind)
             : $this->renderExecutionLines($statement, $context, $bind, $dialect);
@@ -228,6 +238,11 @@ PHP;
             $lines[] = "{$scope} = \${$policyScopeParam}->providePolicyScope();";
             $lines[] = "{$where} = {$scope}->getWhereClause();";
             $lines[] = "if ({$where} !== '') {";
+            if ($read->sql->useClientSyntax && !$read->sql->requiresClientDialect) {
+                $lines[] = "    if ({$context->syntax} === 'portable') {";
+                $lines[] = "        \\Archetype\\Sql\\SqlBoundaries::assertPortable({$where}, '{$read->id}');";
+                $lines[] = '    }';
+            }
             $lines[] = "    {$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$where}{$dialect});";
             $lines[] = "}";
             $lines[] = "{$values} = {$scope}->getBindings();";

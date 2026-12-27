@@ -37,11 +37,11 @@ final class CodegenCollectionCacheDynamicFieldsRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::DIRECT_COLLECTION_REGION);
 
         $this->createDirectMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(self::DIRECT_RELATION_ID, ['postId' => 1]);
+        $oldKey = CollectionCacheFixture::key(self::DIRECT_RELATION_ID, ['postId' => 1]);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(self::DIRECT_RELATION_ID, ['postId' => 2]);
-        $otherKey = self::collectionKey(self::DIRECT_RELATION_ID, ['postId' => 99]);
+        $newKey = CollectionCacheFixture::key(self::DIRECT_RELATION_ID, ['postId' => 2]);
+        $otherKey = CollectionCacheFixture::key(self::DIRECT_RELATION_ID, ['postId' => 99]);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::DIRECT_RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::DIRECT_RELATION_ID]], 0);
 
@@ -70,11 +70,11 @@ final class CodegenCollectionCacheDynamicFieldsRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::GRAPH_COLLECTION_REGION);
 
         $this->createGraphMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(self::GRAPH_RELATION_ID, ['postId' => 1]);
+        $oldKey = CollectionCacheFixture::key(self::GRAPH_RELATION_ID, ['postId' => 1]);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(self::GRAPH_RELATION_ID, ['postId' => 2]);
-        $otherKey = self::collectionKey(self::GRAPH_RELATION_ID, ['postId' => 99]);
+        $newKey = CollectionCacheFixture::key(self::GRAPH_RELATION_ID, ['postId' => 2]);
+        $otherKey = CollectionCacheFixture::key(self::GRAPH_RELATION_ID, ['postId' => 99]);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::GRAPH_RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::GRAPH_RELATION_ID]], 0);
 
@@ -113,11 +113,6 @@ final class CodegenCollectionCacheDynamicFieldsRuntimeTest extends TestCase
             \Archetype\Codegen\Post\ExampleGraphFieldsCache\ExampleGraphFieldsCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(string $relationId, array $params): string
-    {
-        return md5($relationId . "\0" . serialize($params));
     }
 }
 

@@ -113,7 +113,7 @@ final class CollectionMutationRenderer
             $bound = $this->scope->local('__bound');
             $args = array_map(static fn(string $name) => "{$bound}['{$name}']", $keys);
             [$key, $compute, $evict] = $this->l2CacheSyncRenderer->currentKeyEviction(
-                $this->scope, $literal, array_keys($keys), $args, count($captureVars) + 1,
+                $this->scope, $relation, array_keys($keys), $args, count($captureVars) + 1,
             );
             $captureVars[] = $key;
             $immediate[] = $compute;
@@ -211,7 +211,7 @@ final class CollectionMutationRenderer
                 $changes[] = $remove;
             } elseif ($effect === SnapshotAction::REMOVE_IF_KEY_CHANGED) {
                 [$currentKey, $oldKey] = $captures;
-                $changes[] = "if ({$snapshot} !== null && {$oldKey} !== {$currentKey}) {";
+                $changes[] = "if ({$snapshot} !== null && ({$oldKey} !== {$currentKey} || {$currentKey} === \\Archetype\\Cache\\CollectionCacheKey::EVICT_REGION)) {";
                 $changes[] = '    ' . $remove;
                 $changes[] = '}';
             }
@@ -368,9 +368,14 @@ final class CollectionMutationRenderer
             $changes[] = '    }';
             $changes[] = '}';
         }
+        $region = '\Archetype\Cache\CollectionCacheKey::EVICT_REGION';
         $action = [
-            "foreach ({$keys} as {$key}) {",
-            "    \$this->l2CollectionCacheEvict({$relation}, {$key});",
+            "if (isset({$keys}[{$region}])) {",
+            "    \$this->l2CollectionCacheEvict({$relation}, {$region});",
+            '} else {',
+            "    foreach ({$keys} as {$key}) {",
+            "        \$this->l2CollectionCacheEvict({$relation}, {$key});",
+            '    }',
             '}',
         ];
         return [$setup, $action, [$keys]];
@@ -395,10 +400,11 @@ final class CollectionMutationRenderer
         foreach ($read as $line) {
             $lines[] = '    ' . $line;
         }
-        $expression = $this->l2CacheSyncRenderer->keyExpression($relation, $plan->order, $values);
+        $expression = $this->l2CacheSyncRenderer->keyExpression($plan->relationId, $plan->order, $values);
         $lines[] = "    {$key} = {$expression};";
         if ($plan->requiresCurrentOwner()) {
-            $lines[] = "    if ({$key} === null) {";
+            $missing = implode(' || ', array_map(static fn(string $value): string => "{$value} === null", $values));
+            $lines[] = "    if ({$missing}) {";
             $lines[] = "        throw new \\UnexpectedValueException('Missing batch owner for ' . {$relation});";
             $lines[] = '    }';
         }

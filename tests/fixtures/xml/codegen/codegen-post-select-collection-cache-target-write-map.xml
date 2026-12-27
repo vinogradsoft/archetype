@@ -19,7 +19,7 @@
       property="comments"
       select="findCommentsByPost"
       column="{postId=post_owner_ref}"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="posts.comments.target-write-map"
     />
   </resultMap>

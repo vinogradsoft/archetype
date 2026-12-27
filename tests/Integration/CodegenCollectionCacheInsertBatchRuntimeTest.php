@@ -40,10 +40,10 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
         $mapper = $this->createMapper($client, $collectionRegion);
 
         $mapper->findUsers(7);
-        $userSevenKey = self::collectionKey(['userId' => 7]);
+        $userSevenKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 7]);
         self::assertArrayHasKey($userSevenKey, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['userId' => 99]);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['userId' => 99]);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $project = new \Archetype\Codegen\Relations\ExampleInsertBatchCache\Project();
@@ -73,11 +73,6 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
             \Archetype\Codegen\Relations\ExampleInsertBatchCache\ExampleInsertBatchCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

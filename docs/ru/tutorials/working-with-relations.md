@@ -132,7 +132,7 @@ interface Queries
     <id property="id" column="id" cast="int"/>
     <result property="name" column="name"/>
     <collection property="posts" select="postsByAuthor"
-                column="user_id" batch="true" batchChunk="100"/>
+                column="user_id" batch="true" keyComparison="exactInteger" batchChunk="100"/>
   </resultMap>
 
   <select id="authors" resultMap="BatchedAuthor">
@@ -148,6 +148,8 @@ interface Queries
   </select>
 </mapper>
 ```
+
+Здесь `user_id` хранится и сравнивается как целое, поэтому в связи указано `keyComparison="exactInteger"`. Для строк и вычисляемых ключей [верните позицию аргумента](../reference/batch-select.md#позиция-аргумента-в-порции).
 
 ### Как разобрать строку JOIN
 

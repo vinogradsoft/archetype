@@ -22,6 +22,7 @@ interface HierarchyQueries
 
 interface BatchProfiles
 {
+    public function roots(): array;
     public function one(int $id): array;
     public function many(array $ids): array;
 }
@@ -60,9 +61,9 @@ final class CodegenSecondaryReadTest extends TestCase
         foreach ([
             'direct' => ['association', '', 'node', 'select'],
             'collection cache' => ['collection', 'cacheUsage="read_only"', 'node', 'select'],
-            'batch' => ['collection', 'batch="true"', 'nodes', 'batch'],
+            'batch' => ['collection', 'batch="true" keyComparison="exactInteger"', 'nodes', 'batch'],
             'separate batch' => ['association', 'batch="true" selectBatchId="nodes"', 'node', 'batch'],
-            'batch cache' => ['collection', 'batch="true" selectBatchId="nodes" cacheUsage="read_only"', 'node', 'batch'],
+            'batch cache' => ['collection', 'batch="true" keyComparison="exactInteger" selectBatchId="nodes" cacheUsage="read_only"', 'node', 'batch'],
         ] as $label => [$tag, $attrs, $id, $mode]) {
             $xml = <<<XML
                 {$open}
@@ -111,7 +112,7 @@ final class CodegenSecondaryReadTest extends TestCase
               </resultMap>
               <resultMap id="Detail" type="App\Detail">
                 <id property="id" column="id"/>
-                <collection property="owners" select="nodes" column="id" batch="true"/>
+                <collection property="owners" select="nodes" column="id" batch="true" keyComparison="exactInteger"/>
               </resultMap>
               {$byIds}
             </mapper>
@@ -250,10 +251,12 @@ final class CodegenSecondaryReadTest extends TestCase
             <mapper namespace="App\Switches" interface="Test\Unit\BatchProfiles">
               <resultMap id="Root" type="App\Root">
                 <id property="id" column="id"/>
-                <collection property="items" resultMap="Root" column="id" select="one" batch="true" selectBatchId="many"/>
+                <collection property="items" resultMap="Root" column="id" select="one" batch="true" keyComparison="exactInteger" selectBatchId="many"/>
               </resultMap>
               <resultMap id="Leaf" type="App\Leaf"><id property="id" column="id"/></resultMap>
-              <select id="one" resultMap="Root">SELECT id FROM roots WHERE id=#{id}</select>
+              <select id="roots" resultMap="Root">SELECT id FROM roots</select>
+              <select id="one" profile="loop" resultMap="Root">SELECT id FROM roots WHERE id=#{id}</select>
+              <select id="one" resultMap="Leaf">SELECT id FROM leaves WHERE id=#{id}</select>
               <select id="many" resultMap="Leaf">SELECT id FROM leaves WHERE id IN
                 <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
               </select>
@@ -265,7 +268,7 @@ final class CodegenSecondaryReadTest extends TestCase
         $compiler = new MappingCompiler();
         $before = $compiler->compileXml($xml);
         self::assertNull($before->select('many')->relations);
-        self::assertSame('many', $before->select('one')->relations->selects[0]->load->batchSelectId);
+        self::assertSame('many', $before->select('roots')->relations->selects[0]->load->batchSelectId);
         try {
             $compiler->compileXml($xml, profile: 'loop');
             self::fail('Missed selected batch cycle');
@@ -274,6 +277,6 @@ final class CodegenSecondaryReadTest extends TestCase
             self::assertStringContainsString('batch many', $error->description);
             self::assertSame('loop', $error->statementProfile);
         }
-        self::assertEquals($before->select('one')->relations, $compiler->compileXml($xml)->select('one')->relations);
+        self::assertEquals($before->select('roots')->relations, $compiler->compileXml($xml)->select('roots')->relations);
     }
 }

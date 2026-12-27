@@ -174,6 +174,8 @@ final class StatementExplanation
                 'select' => $relation->selectId,
                 'batchSelect' => $batch?->batchSelectId,
                 'batchChunk' => $batch?->batchChunk,
+                'batchPositionColumn' => $batch?->positionColumn,
+                'keyComparison' => $relation->exactInteger ? 'exactInteger' : null,
                 'maxDepth' => $relation->maxDepth,
                 'client' => $relation->client,
                 'columns' => $relation->columns,

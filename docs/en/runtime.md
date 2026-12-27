@@ -350,6 +350,12 @@ For named SQL parameters, `PdoClient`, `SqlPolicyScope` and embedded `BindableQu
 
 Direct PDO client calls also accept a zero-based list for positional SQL, for example `$db->select('SELECT ? AS a, ? AS b', [7, null])`. Keep named and positional inputs separate. For [queries built in PHP](mapping.md#build-a-query-in-php), the builder converts positional values to named parameters before embedding.
 
+### MySQL and MariaDB session modes
+
+You can keep `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` enabled, separately or together. The former disables backslash escapes in strings and the latter makes double quotes delimit identifiers. Use `#{path}` for values containing backslashes. In a provider, use `new SqlPolicyScope('label = :label', ['label' => $label])`. Binding preserves the value even when the same name occurs twice.
+
+The [mapper check](cli.md#targeting-one-database) protects the positions of filters and parameters. The value of a handwritten SQL literal can still depend on `sql_mode`. A mode-dependent quote in a runtime fragment raises `RuntimeException` before the query reaches the result cache or the client. This works with native and emulated prepares and cached statements. Archetype issues no extra query to read or change the mode.
+
 ## Lock a row
 
 Use `lock="update"` on a `<select>` to reserve rows for a write, or `lock="share"`
@@ -407,7 +413,7 @@ Archetype serializes these inputs together, with byte lengths for strings and th
 
 Use the same PHP `serialize_precision` setting on all workers. Different settings can cause extra misses for floating-point bindings. Prefer `-1` to preserve the precision of floats in result rows serialized for Redis and Memcached.
 
-**Upgrading query keys.** The logical key passed to a query region and its logger now starts with `q2:` followed by a 32-digit hexadecimal digest. Treat the whole key as opaque. Update all workers and CLI processes. Older workers can still read ambiguous entries. Expect a cold cache and extra SQL on the first reads. The new runtime never looks up the old keys. Let shared entries expire and restart long-lived workers to release in-memory entries. This change alone needs no mapper regeneration, namespace change or revision file reset. Entity and collection keys are unaffected.
+**Upgrading query keys.** The logical key passed to a query region and its logger now starts with `q2:` followed by a 32-digit hexadecimal digest. Treat the whole key as opaque. Update all workers and CLI processes. Older workers can still read ambiguous entries. Expect a cold cache and extra SQL on the first reads. The new runtime never looks up the old keys. Let shared entries expire and restart long-lived workers to release in-memory entries. This change alone needs no mapper regeneration, namespace change or revision file reset. See the separate [collection key upgrade](#loading-collections) if you also cache collections.
 
 Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.
 
@@ -484,7 +490,13 @@ Custom transaction executors must implement `TransactionHookExecutor` and return
 
 Query and collection reads bypass the cache while their client has an open transaction. This includes lazy loads and `cacheMode="refresh"`. The identity map still owns managed objects. When a batch loads a collection, SQL rows determine membership even if a managed object has an unsaved foreign key change.
 
-Writes finish invalidating query regions after the outer commit. Rolling back a savepoint cancels invalidations requested within that scope. A custom executor must implement `TransactionHookExecutor` for transactional writes that invalidate queries. In autocommit mode, a failed `bulkParam` operation can leave earlier items committed. The mapper also invalidates after an exception from a single write because a client can lose the reply after commit. Use a transaction on one connection when the entire batch must succeed or roll back together.
+Before issuing a write, the mapper reserves each query region it will invalidate. In memory, this applies to every factory using the same `ArrayCacheStore` and namespace. Until the last writer finishes, reads in that region go to SQL without filling the cache. For example, if a SQL logger looks up a user while handling an autocommit `UPDATE`, that lookup runs a `SELECT`. The next ordinary read after the write can cache the new result.
+
+The outer commit invalidates the old revision and clears the in-memory rows. Releasing a savepoint transfers its reservations to the parent. Rolling back a savepoint cancels only the reservations made within it. After a confirmed rollback, an unexpired in-memory entry can still serve a hit unless another write or eviction invalidated it. If the executor discards both completion callbacks because it cannot confirm the rollback, the in-memory cache invalidates the old revision.
+
+**Restart long-lived workers with the updated runtime.** This in-memory fix alone requires no mapper regeneration or key migration.
+
+A custom executor must implement `TransactionHookExecutor` for transactional writes that invalidate queries. In autocommit mode, a failed `bulkParam` operation can leave earlier items committed. The mapper also invalidates after an exception from a single write because a client can lose the reply after commit. Use a transaction on one connection when the entire batch must succeed or roll back together.
 
 For both direct and graph writes, the **writing client's executor** needs `TransactionHookExecutor` in an active transaction when managed state or cache synchronization depends on completion. The mapper throws `LogicException` before the first change if hooks are missing. Preparatory reads can still run. `FlushOptions::withoutTransaction()` leaves any existing transaction in effect. Autocommit and statements without managed state or cache invalidation can still use a plain `TransactionExecutor`.
 
@@ -526,11 +538,23 @@ For an internal lookup with an `int` argument, a string such as `"10"` must surv
 
 To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
 
+Pass the loader's parameter names to `containsCollection()` and `evictCollection()`. The mapper puts them in signature order. With an untyped `comments($postId)`, `['postId' => 2]` and `['postId' => '2']` address separate lists. With `comments(int $postId)` both select the integer key, while `'02'` cannot identify that key. Use a `string` parameter to preserve leading zeroes. The same rules apply to each component of a composite key. Floating-point keys preserve the exact double even when workers use different `serialize_precision` settings.
+
+A stream, an object or an excessively nested argument bypasses both the collection lookup and the cache fill. The mapper passes the binding to the client without reading the stream. Client binding errors still propagate. For such arguments `containsCollection()` returns `false` and `evictCollection()` does nothing.
+
+A declared `float` widens integer inputs before a direct call, lazy initialization, batch binding or API lookup. Thus `1` and `1.0` share this typed address. Untyped values stay distinct. So do positive and negative floating-point zero. A declared `string` uses PHP string conversion for scalar arguments. Use consistent PHP `precision` settings for text bindings across workers.
+
+[Batch collection reads](mapping.md#batch-a-collection-select) use a SQL position per match or a checked exact integer key. Each miss with an opaque argument or an explicit PDO `[value, type]` pair uses a one-element batch. Other misses stay grouped. Lists are published after all chunks, hydration and assignments for the load succeed. A flat map preserves duplicates. A nested map coalesces rows by ID within each list. The cache stores ordered IDs, including an empty list for a successful query without matches.
+
+**Upgrade collection keys.** Regenerate every mapper with the matching runtime. Drain old readers, writers, queue workers and CLI jobs before resuming on the new build. Clear affected collection and entity regions or choose a fresh namespace. All processes must switch together. New readers and writers use only `c3:` and ignore `c2:` lists, so an old writer could leave a new list stale. Expect extra queries while the new regions warm up.
+
 A collection can share rows with its ID lookup when the compiler verifies the same client, profile, table and physical source for every required column. Otherwise only rows from the collection's own query can populate it. If a cached member has a different projection or lacks a required field, the mapper reloads the collection in one query.
 
 In `column="{postId=id}"`, `id` belongs to the post. For a loader with `WHERE post_id = #{postId}`, the mapper invalidates lists using the comment's `post_id`. A more complex loader, for example one with additional filters, may leave the column ambiguous when both maps use `id`. If compilation rejects the write, select `id AS post_id` on posts, map `<id property="id" column="post_id"/>` on the post and use `column="{postId=post_id}"` on the collection.
 
-For a cached collection, pass objects with initialized keys to batch methods. A move checks all old rows before capturing the new owner keys. A null owner on one side of the move skips just that side. When the current key is the only evidence of an existing owner, a missing or null component stops the batch before SQL changes any row. A commit evicts each affected list once per batch.
+For a cached collection, pass objects with initialized keys to batch methods. A move checks all old rows before capturing the new owner keys. For an exact equality a null owner on one side of the move skips just that side. When the current key is the only evidence of an existing owner, a missing or null component stops the batch before SQL changes any row. A commit evicts each affected list once per batch when the writer can identify the keys.
+
+For precise member invalidation, declare `keyComparison="exactInteger"` on the collection, including a single-owner or lazy select. The compiler also requires a known integer signature, direct column comparisons, and evidence for every affected address. An owner's own edit may invalidate just its old and new arguments when both are known exactly. An unproven join, `ABS`, collation aliases, float, boolean or unknown representation can affect additional lists, including previously empty lists. The mapper then clears the affected region. This also covers changes to order or membership with an unchanged key. Eviction follows a confirmed write in autocommit or the outer commit in a transaction. A rollback or confirmed zero affected rows leaves the lists intact. Use `evictCollection()` for one address or `evictCollectionRegion()` for external changes of uncertain scope.
 
 Moving a comment from post 42 to post 43 invalidates both lists. Include `postId` in the comment's `resultMap` so the mapper can recover the previous owner from a complete snapshot without another query. A property declared only in a `writeMap` may still hold its PHP default after a read.
 
@@ -593,7 +617,7 @@ Before the first write, the mapper checks the IDs used to look up previous owner
 
 For a [mapped UPSERT](#write-a-mapped-upsert) that moves a comment from post 1 to post 2, a fresh session must reload both lists after commit. If the prior owner is uncertain, the mapper evicts the collection region, including other lists that share it. Even a body-only edit can affect ordering in the actual owner's list.
 
-A proven stable owner or a new row with `DO NOTHING` can use just the bound collection key. For a member write the compiler checks the collection loader's equality predicates, such as `comments.post_id = #{postId}`, against the physical columns of the lookup. Both posts and comments can have an `id` column. A matching name alone gives no evidence about membership. Batch loaders, joins and ambiguous keys use region eviction. A skipped row schedules no collection eviction. Inspect `entityEvictions` and `collectionEvictions` in `explain --json`. Regenerate the mappers and evict previously affected regions after all workers switch.
+For `keyComparison="exactInteger"` with complete integer argument types, a proven stable owner or a new row with `DO NOTHING` can use just the bound collection key. For a member write the compiler checks the collection loader's equality predicates, such as `comments.post_id = #{postId}`, against the physical columns of the lookup. Both posts and comments can have an `id` column. A matching name alone gives no evidence about membership. Positioned batches, joins and ambiguous keys use region eviction. A skipped row schedules no collection eviction. Inspect `entityEvictions` and `collectionEvictions` in `explain --json`. Regenerate the mappers and evict previously affected regions after all workers switch.
 
 For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
 
@@ -730,7 +754,7 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 A provider that installs several factories can implement `ClientProviderInterface`. Its `register()` method takes a `ClientRegistrationInterface` which includes `registerReadWrite()`. If the implementation only needs to register a factory, it can accept the narrower set of operations in `ClientRegistrarInterface`. Built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Generated code retrieves clients through `ClientRegistryInterface::get()`.
 
-For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Sql\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant.
+For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Sql\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant. A [scoped read](mapping.md#filter-rows-for-each-organisation) with `policyScopeParam` then requires portable SQL in both the query and the provider's predicate.
 
 ## Implement a custom mapper or transaction executor
 

@@ -46,17 +46,17 @@ final class CodegenBatchRelationReadTest extends TestCase
   <resultMap id="Parent" type="Test\Integration\BatchReadParent">
     <id property="id" column="seq"/>
     <collection property="children" column="{slot=slot,owner=owner_id}" select="forOwner" selectBatchId="forOwners"
-                batch="true" batchParam="keys" batchChunk="2"/>
+                batch="true" batchPositionColumn="list_pos" batchParam="keys" batchChunk="2"/>
     <collection property="cached" column="{slot=slot,owner=owner_id}" select="forOwner" selectBatchId="forOwners"
-                batch="true" batchParam="keys" batchChunk="2" cacheUsage="read_only" cacheRegion="batch.parents"/>
+                batch="true" batchPositionColumn="list_pos" batchParam="keys" batchChunk="2" cacheUsage="read_only" cacheRegion="batch.parents"/>
   </resultMap>
   <resultMap id="Joined" type="Test\Integration\BatchJoinedParent">
     <id property="id" column="seq"/>
-    <collection property="children" column="owner_id" select="withNotes" batch="true" batchChunk="2"/>
+    <collection property="children" column="owner_id" select="withNotes" batch="true" batchPositionColumn="list_pos" batchChunk="2"/>
   </resultMap>
   <resultMap id="Streamed" type="Test\Integration\BatchStreamedParent">
     <id property="id" column="seq"/>
-    <collection property="children" column="owner_id" select="streamChildren" batch="true" batchChunk="2"/>
+    <collection property="children" column="owner_id" select="streamChildren" batch="true" keyComparison="exactInteger" batchChunk="2"/>
   </resultMap>
   <resultMap id="Single" type="Test\Integration\BatchSingleParent">
     <id property="id" column="seq"/>
@@ -83,17 +83,17 @@ final class CodegenBatchRelationReadTest extends TestCase
     SELECT * FROM children WHERE owner_id = #{owner} AND slot = #{slot} ORDER BY id
   </select>
   <select id="forOwners" resultMap="Child">
-    SELECT * FROM children WHERE (owner_id, slot) IN
-    <foreach collection="keys" item="key" open="(" close=")" separator=",">
-      (#{key.owner}, #{key.slot})
+    <foreach collection="keys" item="key" index="pos" separator=" UNION ALL " empty="error">
+      SELECT #{pos} AS list_pos, * FROM children WHERE owner_id = #{key.owner} AND slot = #{key.slot}
     </foreach>
-    ORDER BY id
+    ORDER BY list_pos, id
   </select>
   <select id="withNotes" resultMap="WithNotes">
-    SELECT c.*, n.id AS note_id FROM children c LEFT JOIN notes n ON n.child_id = c.id
-    WHERE c.owner_id IN
-    <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
-    ORDER BY c.id, n.id
+    <foreach collection="ids" item="id" index="pos" separator=" UNION ALL " empty="error">
+      SELECT #{pos} AS list_pos, c.*, n.id AS note_id FROM children c LEFT JOIN notes n ON n.child_id = c.id
+      WHERE c.owner_id = #{id}
+    </foreach>
+    ORDER BY list_pos, id, note_id
   </select>
   <select id="streamChildren" resultMap="Child" stream="true">
     SELECT * FROM children WHERE owner_id IN
@@ -180,7 +180,7 @@ XML;
         self::assertSame([[1, '01'], [1, '1'], [2, '1']], $bindings);
         $bindings = [];
         $this->mapper()->parents();
-        $chunks = [[1, '01', 1, '1'], [2, '1']];
+        $chunks = [[0, 1, '01', 1, 1, '1'], [0, 2, '1']];
         self::assertSame([...$chunks, ...$chunks], $bindings);
         $bindings = [];
         $this->mapper()->parents();
@@ -190,7 +190,7 @@ XML;
         $bindings = [];
         $session = new SessionContext();
         $parents = BatchReadRegistry::create($this->clients, $session, $this->cache)->parents();
-        self::assertSame([...$chunks, [1, '01']], $bindings);
+        self::assertSame([...$chunks, [0, 1, '01']], $bindings);
         self::assertSame([[10], [11], [20], [10], [], []], array_map(
             static fn($parent) => array_column($parent->cached, 'id'), $parents,
         ));

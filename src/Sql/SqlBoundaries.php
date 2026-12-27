@@ -58,34 +58,59 @@ final class SqlBoundaries
         }
     }
 
-    /** Only needed for SQL supplied by the caller when the client gives us no syntax. */
     public static function assertPortable(string $sql, string $statement): void
+    {
+        if (!self::isPortable($sql)) {
+            throw new \RuntimeException("Cannot compose SQL for '{$statement}' without a known dialect. "
+                . 'Specify the dialect on the client or compile the mapper with --dialect.');
+        }
+    }
+
+    /** A session can change sql_mode between compilation, preparation and execution. */
+    public static function assertMySqlPolicyQuotes(string $sql, string $statement, bool $template = false): void
+    {
+        if (!SqlLexicalRules::hasBackslashQuotes($sql)) {
+            return;
+        }
+        // Until specialization, #{name} is a mapper input, not a MySQL line comment.
+        $scan = $template ? SqlScan::Fragments : SqlScan::Statement;
+        foreach (SqlLexer::scan($sql, $scan, 'mysql', rejectEscapedQuotes: true) as $offset => $span) {
+            if ($span === SqlLexer::AMBIGUOUS) {
+                throw new \RuntimeException("Cannot apply policy for '{$statement}' at byte {$offset}. "
+                    . 'MySQL/MariaDB quote boundaries depend on sql_mode (NO_BACKSLASH_ESCAPES or ANSI_QUOTES). '
+                    . 'Bind the value or double the quote.');
+            }
+        }
+    }
+
+    /** All supported dialects must agree on the boundaries of quoted text and comments. */
+    public static function isPortable(string $sql): bool
     {
         // All profiles recognize "-- ". Keep checking for incomplete quotes and blocks.
         if (!SqlLexicalRules::variesOnSqlite($sql) && !SqlLexicalRules::hasBackslashQuotes($sql)
             && !SqlLexicalRules::mayNest($sql) && !str_contains($sql, '#')
             && (!str_contains($sql, '--')
                 || (strpbrk($sql, SqlScan::QUOTE_OR_BLOCK) === false && preg_match('/--\S/', $sql) === 0))) {
-            return;
+            return true;
         }
         $others = [
             SqlLexer::scan($sql, SqlScan::Statement, 'mysql'),
             SqlLexer::scan($sql, SqlScan::Statement, 'sqlite'),
         ];
-        $message = "Cannot compose raw SQL for '{$statement}' without a known dialect";
         foreach (SqlLexer::scan($sql, SqlScan::Statement, 'standard') as $offset => $span) {
             foreach ($others as $other) {
                 if ($span === SqlLexer::AMBIGUOUS || $other->key() !== $offset || $other->current() !== $span) {
-                    throw new \RuntimeException($message);
+                    return false;
                 }
                 $other->next();
             }
         }
         foreach ($others as $other) {
             if ($other->valid()) {
-                throw new \RuntimeException($message);
+                return false;
             }
         }
+        return true;
     }
 
     /**

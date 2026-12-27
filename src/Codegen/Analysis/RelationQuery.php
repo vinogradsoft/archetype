@@ -17,6 +17,8 @@ final readonly class RelationQuery
     public string $client;
     public string $property;
     public ?string $cacheId;
+    /** @var array<string, 'int'|'string'|'bool'|'float'> Conversions applied to columns before calling the loader. */
+    public array $argumentTypes;
 
     /** @param array<string, string> $columns */
     public function __construct(
@@ -32,6 +34,14 @@ final readonly class RelationQuery
         $this->client = $this->source->client;
         $this->property = $relation->getProperty();
         $this->cacheId = $relation->hasCache() ? $relation->relationId($parent->getType()) : null;
+        $types = [];
+        foreach ($select->signature->parameters ?? [] as $name => $type) {
+            if (in_array($type->name, ['int', 'string', 'bool'], true)
+                || ($type->name === 'float' && $relation->getKind() === RelationMapIr::KIND_COLLECTION)) {
+                $types[$name] = $type->name;
+            }
+        }
+        $this->argumentTypes = $types;
     }
 
     public static function key(ResultMapIr $parent, RelationMapIr $relation): string

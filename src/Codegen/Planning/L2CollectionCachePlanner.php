@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\CollectionKeyComparison;
 use Archetype\Codegen\Analysis\PrimaryKeyLookup;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
@@ -132,7 +133,14 @@ final class L2CollectionCachePlanner
         $targetId = $targetResultMap->getId();
         $lookup = $linked->lookups[$targetId] ?? null;
         $select = self::targetSelect($query, $lookup);
-        [$physical, $aliases] = self::targetKeyColumns($query, $lookup, $select) ?? [null, null];
+        // The proven single-owner predicate can identify a write key even when
+        // the batch projection cannot share an entity entry with a lookup.
+        $predicate = $query->batchSelect !== null && $relation->exactInteger
+            ? CollectionKeyComparison::direct($query->select) : $select;
+        if ($lookup !== null && ($lookup->table !== $predicate?->table || $lookup->client !== $query->client)) {
+            $predicate = null;
+        }
+        [$physical, $aliases] = self::targetKeyColumns($query, $lookup, $predicate) ?? [null, null];
         return [
             'client' => $query->client,
             'relationId' => $query->cacheId,
@@ -142,6 +150,8 @@ final class L2CollectionCachePlanner
             'ownerType' => $linked->resultColumns[$ownerMap->getId()]->type,
             'targetType' => $linked->resultColumns[$targetResultMap->getId()]->type,
             'paramOrder' => $paramOrder,
+            'paramTypes' => $query->argumentTypes,
+            'exactInteger' => $relation->exactInteger && $physical !== null,
             'paramColumns' => $columns,
             'ownerProperties' => $this->resolveRelationKeyProperties($linked, $ownerMap, $columns),
             'ownerLookup' => $linked->lookups[$ownerMap->getId()] ?? null,

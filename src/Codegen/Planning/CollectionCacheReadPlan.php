@@ -10,7 +10,8 @@ use Archetype\Codegen\Analysis\PrimaryKeyLookup;
  * select or a cached target can supply the rows for those IDs.
  * @phpstan-import-type EntityConfig from MapperCachePlan
  * @phpstan-type CollectionConfig array{
- *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, targetSource?:string
+ *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[],
+ *     paramTypes:array<string,'int'|'string'|'bool'|'float'>, targetType?:string, targetSource?:string
  * }
  */
 final readonly class CollectionCacheReadPlan
@@ -34,6 +35,7 @@ final readonly class CollectionCacheReadPlan
                 'client' => $relation['client'],
                 'idColumns' => $relation['idColumns'],
                 'paramOrder' => $relation['paramOrder'],
+                'paramTypes' => $relation['paramTypes'],
             ];
             if (isset($entities[$relation['targetType']]['projections'][$relation['targetSource']])) {
                 $config[$id]['targetType'] = $relation['targetType'];

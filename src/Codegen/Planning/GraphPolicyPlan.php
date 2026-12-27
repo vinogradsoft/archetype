@@ -43,9 +43,6 @@ final readonly class GraphPolicyPlan
         if (!$statement->hasWriteContext()) {
             return null;
         }
-        if ($tenant === $actor) {
-            throw new StatementPlanException($statement, "Graph '{$statement->id}' needs distinct tenantParam and auditActorParam");
-        }
         $arguments = $types = [];
         foreach ([[$tenant, GraphArgument::TENANT], [$actor, GraphArgument::ACTOR]] as [$param, $role]) {
             if ($param === null) {

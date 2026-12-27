@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Planning\CrudEvictionPlan;
+use Archetype\Codegen\Planning\CrudSide;
 use Archetype\Codegen\Planning\LookupOldKeyPlan;
 use Archetype\Codegen\Planning\RelationEvictionPlan;
 
@@ -15,6 +16,9 @@ use Archetype\Codegen\Planning\RelationEvictionPlan;
  */
 final class L2CacheSyncRenderer
 {
+    /** @param array<string, array<string, true>> $evictCollectionRegions */
+    public function __construct(private readonly array $evictCollectionRegions = []) {}
+
     /**
      * The same action also runs inline. Its locals and captures have already been
      * allocated together in the enclosing method. The callback adds no variables.
@@ -165,26 +169,29 @@ final class L2CacheSyncRenderer
         // Resolve the same normalized keys for the local snapshot and the deferred callback.
         $literal = var_export($relationId, true);
         $primary = $current[1] ?? $old ?? throw new \LogicException("Missing eviction key for {$relationId}.");
-        [$key, $compute, $action] = $this->currentKeyEviction($scope, $literal, $paramOrder, $primary, $counter);
+        $side = $plan instanceof CrudEvictionPlan ? $plan->side : CrudSide::TARGET;
+        [$key, $compute, $action] = $this->currentKeyEviction($scope, $relationId, $paramOrder, $primary, $counter, $side);
         $setup[] = $compute;
         $captures = [$key];
 
         if ($current !== null && $old !== null) {
             $oldKey = $scope->fresh('__colCacheOldKey' . $counter);
-            $different = [];
-            foreach ($paramOrder as $name) {
-                if ($old[$name] !== $primary[$name]) {
-                    $different[] = "{$old[$name]} !== {$primary[$name]}";
-                }
-            }
-            $setup[] = "{$oldKey} = {$key};";
-            $setup[] = 'if (' . implode(' || ', $different) . ') {';
-            $setup[] = "    {$oldKey} = " . $this->keyExpression($literal, $paramOrder, $old) . ';';
-            $setup[] = '}';
+            $setup[] = "{$oldKey} = " . $this->keyExpression($relationId, $paramOrder, $old, $side) . ';';
+            // A region covers both sides of the move. Retain the two values for snapshot checks.
+            $region = '\Archetype\Cache\CollectionCacheKey::EVICT_REGION';
             $captures[] = $oldKey;
-            $action[] = "if ({$oldKey} !== null && {$oldKey} !== {$key}) {";
-            $action[] = "    \$this->l2CollectionCacheEvict({$literal}, {$oldKey});";
-            $action[] = '}';
+            $action = [
+                "if ({$key} === {$region} || {$oldKey} === {$region}) {",
+                "    \$this->l2CollectionCacheEvict({$literal}, {$region});",
+                '} else {',
+                "    if ({$key} !== null) {",
+                "        \$this->l2CollectionCacheEvict({$literal}, {$key});",
+                '    }',
+                "    if ({$oldKey} !== null && {$oldKey} !== {$key}) {",
+                "        \$this->l2CollectionCacheEvict({$literal}, {$oldKey});",
+                '    }',
+                '}',
+            ];
         }
         return [$setup, $action, $captures];
     }
@@ -194,10 +201,17 @@ final class L2CacheSyncRenderer
      * @param array<string, string> $args
      * @return array{string, string, list<string>} Captured key, assignment and action.
      */
-    public function currentKeyEviction(MethodScope $scope, string $literal, array $order, array $args, int $counter): array
-    {
+    public function currentKeyEviction(
+        MethodScope $scope,
+        string $relationId,
+        array $order,
+        array $args,
+        int $counter,
+        CrudSide $side = CrudSide::TARGET,
+    ): array {
+        $literal = var_export($relationId, true);
         $key = $scope->fresh('__colCacheKey' . $counter);
-        $compute = "{$key} = " . $this->keyExpression($literal, $order, $args) . ';';
+        $compute = "{$key} = " . $this->keyExpression($relationId, $order, $args, $side) . ';';
         return [$key, $compute, [
             "if ({$key} !== null) {",
             "    \$this->l2CollectionCacheEvict({$literal}, {$key});",
@@ -292,14 +306,26 @@ final class L2CacheSyncRenderer
      * @param string[] $paramOrder
      * @param array<string, string> $args
      */
-    public function keyExpression(string $relation, array $paramOrder, array $args): string
-    {
+    public function keyExpression(
+        string $relation,
+        array $paramOrder,
+        array $args,
+        CrudSide $side = CrudSide::TARGET,
+    ): string {
+        // SQL NULL means no owner. A non-null value that cannot identify the
+        // loader's key must invalidate the region under the same commit rules.
+        $region = '\Archetype\Cache\CollectionCacheKey::EVICT_REGION';
+        if (isset($this->evictCollectionRegions[$side->value][$relation])) {
+            // A custom predicate may also select rows containing SQL NULL.
+            return $region;
+        }
         $params = [];
         foreach ($paramOrder as $name) {
             $params[] = var_export($name, true) . ' => ' . $args[$name];
         }
+        $expression = '($this->l2CollectionCacheKey(' . var_export($relation, true) . ', ['
+            . implode(', ', $params) . ']) ?? ' . $region . ')';
 
-        return $this->completeKey($args) . ' ? $this->l2CollectionCacheKey(' . $relation . ', ['
-            . implode(', ', $params) . ']) : null';
+        return $this->completeKey($args) . ' ? ' . $expression . ' : null';
     }
 }

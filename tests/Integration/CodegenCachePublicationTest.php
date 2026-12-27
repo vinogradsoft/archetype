@@ -528,8 +528,9 @@ final class CodegenCachePublicationTest extends TestCase
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
         $case->writer->deleteGraph(CachePublication::user(7, $case->writer->project(41)));
-        $case->assertPending($stamp);
+        $case->assertPending();
         self::assertTrue($tx->commit());
+        self::assertNotSame($stamp, $case->revision());
         self::assertSame([['user_id' => null]], $this->peer->select('SELECT user_id FROM cache_projects WHERE id = 41'));
         self::assertSame([], $this->peer->select('SELECT id FROM cache_users WHERE id = 7'));
         self::assertFalse($case->reader()->containsCollection(CachePublication::RELATION, ['userId' => 7]));
@@ -1064,9 +1065,12 @@ XML);
 
     public function testComplexLoaderWithOverlappingIdsNeedsAnExplicitOwnerAlias(): void
     {
-        $filter = ['#{userId} ORDER BY id' => '#{userId} AND name IS NOT NULL ORDER BY id'];
+        $filter = [
+            'keyComparison="exactInteger"' => '',
+            '#{userId} ORDER BY id' => '#{userId} AND name IS NOT NULL ORDER BY id',
+        ];
         $registry = CachePublication::registry('FilteredByExplicitAlias', $filter);
-        $this->publication($registry)->checkSuccessfulBatch(false);
+        $this->publication($registry)->checkSuccessfulBatch(false, wholeRegion: true);
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessageMatches('/projects.*alias/i');
@@ -1101,8 +1105,9 @@ XML);
             ['items__userId' => 10, 'items__name' => 'skipped', 'items__id' => 43],
             ['items__userId' => null, 'items__name' => 'unlinked', 'items__id' => 42],
         ], array_column($dml, 2));
-        $case->assertPending($stamp);
+        $case->assertPending();
         self::assertTrue($tx->commit());
+        self::assertNotSame($stamp, $case->revision());
         self::assertSame(2, $case->log->regionSummary(CachePublication::LISTS)['evictions']);
         self::assertSame(1, $case->log->regionSummary(CachePublication::QUERY)['regionEvictions']);
         $case->assertListsEvicted([7, 8]);
@@ -1142,7 +1147,7 @@ XML);
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
         self::assertSame(0, $case->writer->moveProjects([CachePublication::project(41, 8, 'changed')]));
-        $case->assertPending($stamp);
+        $case->assertPending();
         self::assertTrue($tx->commit());
         self::assertSame($managed, $case->writer->project(41));
         self::assertSame(0, $case->log->regionSummary(CachePublication::ENTITY)['regionEvictions']);
@@ -1205,8 +1210,9 @@ XML);
             yield CachePublication::project(41, 8, 'changed');
         })();
         self::assertSame(1, $case->writer->moveProjects($items));
-        $case->assertPending($stamp);
+        $case->assertPending();
         self::assertTrue($tx->rollBack());
+        self::assertSame($stamp, $case->revision());
         $case->assertListsEvicted([]);
         $case->assertCommittedRows();
         $case->assertNoReplay();
@@ -1362,7 +1368,7 @@ XML);
         self::assertNull($case->context->snapshotMap->get(Project::class, '44'));
         $changed = $move || $effect === 'new';
         self::assertSame($changed ? 8 : ($id === 41 ? 7 : null), $case->writer->project($id)?->userId);
-        $case->assertPending($stamp);
+        $case->assertPending();
         self::assertTrue($finish === 'rollback savepoint' ? $tx->rollBack() : $tx->commit());
         self::assertSame(0, $case->log->summary()['puts']);
         self::assertSame(0, $case->log->summary()['evictions']);

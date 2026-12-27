@@ -5,9 +5,9 @@
 >
 > We test Archetype on Linux. Windows is untested and currently unsupported.
 
-[English documentation](docs/en/index.md) · [Документация на русском](docs/ru/index.md) · [Contributing](CONTRIBUTING.md)
+[English documentation](docs/en/index.md) · [Документация на русском](docs/ru/index.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-Composer archives omit the guides. [Browse the documentation on GitHub](https://github.com/vinogradsoft/archetype/tree/main/docs) and select the revision shown by `composer show vinogradsoft/archetype` to match your installation.
+Composer archives omit the guides and roadmap. [Browse the repository on GitHub](https://github.com/vinogradsoft/archetype) and select the revision shown by `composer show vinogradsoft/archetype` to match your installation.
 
 Archetype is an experimental Data Mapper ORM for PHP 8.4+. You write the SQL and the PHP interface you want to call. At build time, Archetype checks that the two agree and generates the PHP code that binds arguments, runs queries and builds objects.
 

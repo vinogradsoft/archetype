@@ -104,6 +104,15 @@ final class StatementIr
         return $this->sqlNodes !== null;
     }
 
+    /** Optional soft deletion and provider scopes are decided when the method is called. */
+    public function hasSqlPolicy(bool $includeRuntime = true): bool
+    {
+        return $this->tenantParam !== null || ($this->select->globalFilters ?? []) !== []
+            || ($this->select?->softDeleteColumn !== null && ($includeRuntime || $this->select->withDeletedParam === null))
+            || ($includeRuntime && $this->select?->policyScopeParam !== null)
+            || ($this->insert->policyValues ?? []) !== [] || ($this->update->auditAssignments ?? []) !== [];
+    }
+
     public function requiresLastInsertId(): bool
     {
         if ($this->insert === null || $this->insert->returning !== null) {

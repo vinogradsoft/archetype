@@ -11,7 +11,7 @@ use Archetype\Codegen\Ir\StatementIr;
  *
  * @phpstan-type RelationConfig array{
  *     relationId:string, usage:string, region:string, client:string, idColumns:string[], ownerType:string, targetType:string,
- *     paramOrder:string[], paramColumns:array<string,string>,
+ *     exactInteger:bool, paramOrder:string[], paramColumns:array<string,string>, paramTypes:array<string,'int'|'string'|'bool'|'float'>,
  *     ownerProperties:?array<string,string>, ownerLookup:?PrimaryKeyLookup,
  *     targetProperties:?array<string,string>, targetLookup:?PrimaryKeyLookup, targetMapId:string, targetSource:string,
  *     targetKeyColumns:?array<string,string>, targetKeyAliases:?array<string,string>

@@ -20,8 +20,12 @@ final readonly class SqlPlan
         public ?self $selectKey = null,
         public ?string $lock = null,
         public array $lockOverrides = [],
-        // Use the client syntax for raw substitutions and conditional executable comments.
+        // Use the client syntax for provider predicates, raw substitutions and conditional executable comments.
         public bool $useClientSyntax = false,
+        // The fixed part of the query already rules out a portable fallback.
+        public bool $requiresClientDialect = false,
+        // Only the assembled statement can prove that late SQL keeps the same quote boundaries.
+        public bool $checkMySqlPolicyQuotes = false,
     ) {}
 
     public function forDialect(?SqlDialect $dialect): SqlVariant

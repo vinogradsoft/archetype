@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Dialect\UpsertDialectResolver;
+use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\UpsertIr;
 use Archetype\Codegen\MappingException;
@@ -16,7 +17,7 @@ use Archetype\Sql\SqlLexicalRules;
 /** @internal Check the selected declaration on partial and complete mappings without rewriting its template. */
 final class UpsertValidator
 {
-    public static function validate(StatementIr $statement, ?SqlDialect $target): void
+    public static function validate(MapperIr $mapper, StatementIr $statement, ?SqlDialect $target): void
     {
         $insert = $statement->insert;
         if ($insert?->upsert === null) {
@@ -35,6 +36,7 @@ final class UpsertValidator
                 SqlGrammar::forDialect($target)->assertUpsert($name);
             }
             self::validateTenant($statement, $insert->upsert);
+            self::validateCreationColumns($mapper, $insert->upsert);
             $modes = UpsertDialectResolver::lexerModes($name, $target);
             foreach (SqlLexicalRules::distinctModes($statement->sql, $modes) as $mode) {
                 $returning = SqlClauses::conflictInsertionPoint($statement->sql, $mode);
@@ -44,6 +46,27 @@ final class UpsertValidator
             }
         } catch (\RuntimeException $error) {
             throw new MappingException($error->getMessage() . " in '{$statement->id}'", previous: $error);
+        }
+    }
+
+    private static function validateCreationColumns(MapperIr $mapper, UpsertIr $upsert): void
+    {
+        // Creation and edit columns can share the same actor or timestamp in VALUES.
+        $forbidden = [];
+        foreach ([
+            'auditCreatedByColumn' => $mapper->getAuditCreatedByColumn(),
+            'auditCreatedAtColumn' => $mapper->getAuditCreatedAtColumn(),
+        ] as $role => $name) {
+            if ($name === null) {
+                continue;
+            }
+            $column = SqlIdentifiers::unqualifiedColumn($name);
+            if ($upsert->updates($column)) {
+                $forbidden[] = "{$role} '{$column}'";
+            }
+        }
+        if ($forbidden !== []) {
+            throw new \RuntimeException('Remove ' . implode(' and ', $forbidden) . ' from upsertUpdate');
         }
     }
 

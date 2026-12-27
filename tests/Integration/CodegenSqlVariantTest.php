@@ -516,9 +516,9 @@ XML);
 <mapper namespace="Test\Generated\MysqlEscaped">
   <select id="read" resultType="array" textSubstitution="identifier" globalFilter="tenant = #{user.id}">
     SELECT <foreach collection="items" item="entry" separator=",">
-      'it\'s  #{fake} -- x' AS label, #{entry.id} AS value
+      'it''s  #{fake} -- x\\' AS label, #{entry.id} AS value
     </foreach>
-    FROM sample WHERE name = 'isn\'t  this' AND ${col} = #{user.id} ORDER BY id
+    FROM sample WHERE name = 'isn''t  this' AND ${col} = #{user.id} ORDER BY id
   </select>
   <select id="plain" resultType="array" textSubstitution="identifier">
     SELECT 'it\'s  ${fake}' AS label, ${col} AS value
@@ -533,8 +533,8 @@ XML, dialect: SqlDialect::MySql);
         $access->plain(col: 'name');
         [$sql, $bindings] = $this->calls[0];
         self::assertSame([31, 9], array_values($bindings));
-        self::assertStringContainsString("'it\\'s  #{fake} -- x' AS label, :" . array_key_first($bindings), $sql);
-        self::assertStringContainsString("name = 'isn\\'t  this' AND id = :user__id", $sql);
+        self::assertStringContainsString("'it''s  #{fake} -- x\\\\' AS label, :" . array_key_first($bindings), $sql);
+        self::assertStringContainsString("name = 'isn''t  this' AND id = :user__id", $sql);
         self::assertMatchesRegularExpression('/AND tenant = :user__id\s+ORDER BY id$/', $sql);
         self::assertSame('SELECT \'it\\\'s  ${fake}\' AS label, name AS value', $this->calls[1][0]);
     }
@@ -544,7 +544,7 @@ XML, dialect: SqlDialect::MySql);
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\MysqlSoftDelete" softDeleteColumn="deleted_at">
   <select id="search" resultType="array" withDeletedParam="all">
-    SELECT 'it\'s ORDER BY x' AS label, id FROM sample WHERE id = #{id} ORDER BY id
+    SELECT 'it''s ORDER BY x\\' AS label, id FROM sample WHERE id = #{id} ORDER BY id
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
@@ -553,7 +553,10 @@ XML, dialect: SqlDialect::MySql);
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlSoftDelete\MysqlSoftDeleteDataAccess($clients);
         $access->search(id: 3, all: false);
-        self::assertSame(["SELECT 'it\\'s ORDER BY x' AS label, id FROM sample WHERE id = :id AND deleted_at IS NULL ORDER BY id", ['id' => 3]], $this->calls[0]);
+        self::assertSame([
+            "SELECT 'it''s ORDER BY x\\\\' AS label, id FROM sample WHERE id = :id AND deleted_at IS NULL ORDER BY id",
+            ['id' => 3],
+        ], $this->calls[0]);
     }
 
     public function testMysqlProjectionAndKeysetIgnoreMarkersAndOrderInsideTheSameLiteral(): void
@@ -587,7 +590,7 @@ XML, dialect: SqlDialect::MySql);
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\AutomaticOptions" softDeleteColumn="deleted">
   <select id="search" resultType="array" withDeletedParam="all">
-    SELECT 'a\' AS label, id FROM sample --2 ORDER BY x' AS label, id FROM sample WHERE id = #{p}
+    SELECT 'a'' ORDER BY x\\' AS label, id FROM sample WHERE id = 5 --2 + #{p}
   </select>
 </mapper>
 XML);
@@ -597,8 +600,8 @@ XML);
         $clients->register('default', static fn() => $client);
         (new \Test\Generated\AutomaticOptions\AutomaticOptionsDataAccess($clients))->search(p: 3, all: false);
         self::assertSame($mysql
-            ? ["SELECT 'a\\' AS label, id FROM sample --2 ORDER BY x' AS label, id FROM sample WHERE id = :p\nAND deleted IS NULL", ['p' => 3]]
-            : ["SELECT 'a\\' AS label, id FROM sample WHERE deleted IS NULL", null],
+            ? ["SELECT 'a'' ORDER BY x\\\\' AS label, id FROM sample WHERE id = 5 --2 + :p\nAND deleted IS NULL", ['p' => 3]]
+            : ["SELECT 'a'' ORDER BY x\\\\' AS label, id FROM sample WHERE id = 5 AND deleted IS NULL", null],
             $this->calls[0],
         );
     }

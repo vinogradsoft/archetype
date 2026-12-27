@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
+use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledSelect;
@@ -56,6 +57,46 @@ final readonly class RelationSelectRenderer
         return $lines;
     }
 
+    /** The join index can encounter the same owner more than once. Never silently pick the first key.
+     * @return string[]
+     */
+    public function renderRepeatedOwner(RelationNode $node, string $entry, string $key, string $row, int $indent): array
+    {
+        $pad = str_repeat(' ', $indent);
+        $lines = [];
+        foreach ($node->selectRelations as $path) {
+            $load = $path->load;
+            if ($load->kind !== RelationMapIr::KIND_COLLECTION) {
+                continue;
+            }
+            $seen = $this->scope->local('__relSeen' . $path->id) . "[{$key}]";
+            $args = $nulls = $block = [];
+            foreach ($load->columns as $name => $column) {
+                $source = var_export($path->prefix . $column, true);
+                $block[] = "{$pad}if (!array_key_exists({$source}, {$row})) {";
+                $block[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$source});";
+                $block[] = "{$pad}}";
+                $args[] = var_export($name, true) . " => {$row}[{$source}]";
+                $nulls[] = "{$row}[{$source}] === null";
+            }
+            $params = '[' . implode(', ', $args) . ']';
+            $parts = [];
+            foreach ($load->argumentTypes as $param => $type) {
+                $parts[] = var_export($param, true) . " => '{$type}'";
+            }
+            $types = '[' . implode(', ', $parts) . ']';
+            $literal = var_export($load->cacheId ?? '', true);
+            $address = "\\Archetype\\Cache\\CollectionCacheKey::encode({$literal}, {$params}, {$types})";
+            $empty = implode(' || ', $nulls);
+            $error = var_export("Conflicting owner arguments for collection '{$path->assignment->property}'", true);
+            $block[] = "{$pad}if (!isset({$seen}) || {$seen} !== ({$empty} ? false : {$address})) {";
+            $block[] = "{$pad}    throw new \\UnexpectedValueException({$error});";
+            $block[] = "{$pad}}";
+            array_push($lines, ...RelationAssignmentRenderer::forOwner($block, $path->ownerType, $entry, $indent));
+        }
+        return $lines;
+    }
+
     /** @return string[] */
     public function renderForOwner(
         RelationNode $node,
@@ -63,6 +104,7 @@ final readonly class RelationSelectRenderer
         string $rowVar,
         int $indent,
         RelationPlan $plan,
+        string $ownerKey,
     ): array {
         $pad = str_repeat(' ', $indent);
         $lines = [];
@@ -84,30 +126,72 @@ final readonly class RelationSelectRenderer
             }
             $params = '[' . implode(', ', $arguments) . ']';
             $lines[] = "{$pad}if (" . implode(' || ', $nulls) . ") {";
+            $seen = $this->scope->local('__relSeen' . $id) . "[{$ownerKey}]";
+            if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
+                $lines[] = "{$pad}    {$seen} = false;";
+            }
             array_push($lines, ...$this->assignments->renderLink($path, $objVar, null, $indent + 4));
             $lines[] = "{$pad}} else {";
+            $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
+            $opaque = [];
+            if ($collection) {
+                foreach ($values as $name => $value) {
+                    if (($relation->argumentTypes[$name] ?? null) === 'string') {
+                        $opaque[] = "!is_scalar({$value})";
+                    }
+                }
+            }
+            if ($opaque !== []) {
+                $skip = $this->scope->local('__opaque');
+                $lines[] = "{$pad}    {$skip} = " . implode(' || ', $opaque) . ';';
+            }
             foreach ($values as $name => $value) {
                 $type = $relation->argumentTypes[$name] ?? null;
-                if ($type === 'int') {
-                    $error = var_export("Expected integer key for {$relation->selectId}({$name})", true);
-                    $invalid = "throw new \\UnexpectedValueException({$error});";
-                    foreach (LookupRowRenderer::argument($type, $value, $invalid) as $line) {
-                        $lines[] = "{$pad}    {$line}";
+                if ($type !== null) {
+                    $label = match ($type) {
+                        'int' => 'integer',
+                        'bool' => 'boolean',
+                        default => $type,
+                    };
+                    $error = var_export("Expected {$label} key for {$relation->selectId}({$name})", true);
+                    $exception = $type === 'float' ? '\\TypeError' : '\\UnexpectedValueException';
+                    if (!$collection && $type === 'int') {
+                        $invalid = "throw new \\UnexpectedValueException({$error});";
+                        foreach (LookupRowRenderer::argument($type, $value, $invalid) as $line) {
+                            $lines[] = "{$pad}    {$line}";
+                        }
+                    } elseif ($type === 'string') {
+                        if ($collection && $relation instanceof LazyRelationPlan) {
+                            $lines[] = "{$pad}    if (is_scalar({$value})) {";
+                            $lines[] = "{$pad}        {$value} = (string){$value};";
+                            $lines[] = "{$pad}    }";
+                        } else {
+                            $lines[] = "{$pad}    {$value} = (string){$value};";
+                        }
+                    } else {
+                        $lines[] = "{$pad}    if (!is_{$type}({$value})) {";
+                        $lines[] = "{$pad}        {$value} = \\Archetype\\Cache\\CollectionCacheKey::argument({$value}, '{$type}')"
+                            . " ?? throw new {$exception}({$error});";
+                        $lines[] = "{$pad}    }";
                     }
-                } elseif ($type === 'string') {
-                    $lines[] = "{$pad}    {$value} = (string){$value};";
-                } elseif ($type === 'bool') {
-                    $error = var_export("Expected boolean key for {$relation->selectId}({$name})", true);
-                    $lines[] = "{$pad}    {$value} = match ({$value}) {";
-                    $lines[] = "{$pad}        true, 1, '1' => true,";
-                    $lines[] = "{$pad}        false, 0, '0' => false,";
-                    $lines[] = "{$pad}        default => throw new \\UnexpectedValueException({$error}),";
-                    $lines[] = "{$pad}    };";
+                } elseif ($relation->exactInteger) {
+                    $error = var_export("Expected exactInteger input for {$relation->selectId}({$name})", true);
+                    $lines[] = "{$pad}    if (!is_int({$value})) {";
+                    $lines[] = "{$pad}        throw new \\UnexpectedValueException({$error});";
+                    $lines[] = "{$pad}    }";
                 }
             }
 
+            $literal = var_export($relation->cacheId ?? '', true);
+            $encoded = "\\Archetype\\Cache\\CollectionCacheKey::encode({$literal}, {$params})";
+            if ($opaque !== []) {
+                $encoded = "{$skip} ? null : {$encoded}";
+            }
             $key = $this->scope->local('__relKey' . $id);
             $value = $this->scope->local('__relValue' . $id);
+            if ($collection) {
+                $lines[] = "{$pad}    {$seen} = {$encoded};";
+            }
             if ($relation instanceof LazyRelationPlan) {
                 $class = '\\' . $relation->proxyClass;
                 $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
@@ -116,22 +200,30 @@ final readonly class RelationSelectRenderer
                     $objVar, $path->assignment, $value, $indent + 4,
                 ));
             } elseif ($relation instanceof BatchSelectPlan) {
-                $keyData = $relation->composite ? $params : reset($values);
-                $lines[] = "{$pad}    {$key} = " . self::ownerKey($values) . ';';
-                $lines[] = "{$pad}    {$this->scope->local('__relKeys' . $id)}[{$key}] = {$keyData};";
+                $keyData = $relation->composite || $collection ? $params : reset($values);
+                $keys = $this->scope->local('__relKeys' . $id);
+                // Only opaque arguments use integer slots. Never deduplicate such occurrences.
+                $index = $collection ? "{$seen} ?? count({$keys})" : self::ownerKey($values);
+                $lines[] = "{$pad}    {$key} = {$index};";
+                $lines[] = "{$pad}    {$keys}[{$key}] = {$keyData};";
                 $lines[] = "{$pad}    {$this->scope->local('__relObjects' . $id)}[{$key}][] = {$objVar};";
             } elseif ($relation instanceof DirectSelectPlan) {
                 $cache = $this->scope->local('__relCache' . $id);
                 $args = implode(', ', $values);
                 $statement = $this->context->mapping->select($relation->selectId);
                 $method = $statement->id;
-                $lines[] = "{$pad}    {$key} = " . self::ownerKey($values) . ';';
+                $index = $collection ? "{$seen} ?? count({$cache})" : self::ownerKey($values);
+                $lines[] = "{$pad}    {$key} = {$index};";
+                if ($relation->cacheId !== null) {
+                    $lines[] = "{$pad}    {$this->scope->local('__pendingList')} = null;";
+                }
                 $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
                 $depth = self::depthArguments($this->scope, $plan, $statement->relations, $relation, $pad . '        ', $lines);
                 if ($relation->cacheId !== null) {
                     array_push($lines, ...$this->renderCachedCollectionSelectLoad(
-                        $relation->cacheId, $statement, $args, $params, "{$cache}[{$key}]", $indent + 8, $depth,
+                        $relation->cacheId, $statement, $args, $key, $value, $indent + 8, $depth,
                     ));
+                    $lines[] = "{$pad}        {$cache}[{$key}] = {$value};";
                 } elseif ($depth !== '') {
                     array_push($lines, ...$this->renderHydrateRows(
                         $statement, "\$this->dataAccess->{$method}({$args})", "{$cache}[{$key}]", $indent + 8, $depth,
@@ -147,6 +239,9 @@ final readonly class RelationSelectRenderer
                 array_push($lines, ...$this->assignments->renderLink(
                     $path, $objVar, $value, $indent + 4, secondaryClient: $plan->secondaryClient($relation),
                 ));
+                if ($relation->cacheId !== null) {
+                    array_push($lines, ...$this->publish($relation->cacheId, $key, $indent + 4));
+                }
             }
             $lines[] = "{$pad}}";
             if ($path->ownerType !== null) {
@@ -196,24 +291,39 @@ final readonly class RelationSelectRenderer
         string $cacheId,
         CompiledSelect $statement,
         string $args,
-        string $params,
+        string $cacheKey,
         string $result,
         int $indent,
         string $depth = '',
     ): array {
-        $cacheKey = $this->scope->local('__relCacheKey');
         $data = $this->scope->local('__relData');
         $pad = str_repeat(' ', $indent);
         $relation = var_export($cacheId, true);
         $method = $statement->id;
+        $pending = $this->scope->local('__pendingList');
+        $miss = $this->scope->local('__listMiss');
         return [
-            "{$pad}{$cacheKey} = \$this->l2CollectionCacheKey({$relation}, {$params});",
-            "{$pad}{$data} = \$this->l2CollectionCacheLoadRows({$relation}, {$cacheKey});",
-            "{$pad}if ({$data} === null) {",
+            "{$pad}{$data} = is_string({$cacheKey}) ? \$this->l2CollectionCacheLoadRows({$relation}, {$cacheKey}) : false;",
+            "{$pad}if (!is_array({$data})) {",
+            "{$pad}    {$miss} = {$data} === null;",
             "{$pad}    {$data} = \$this->dataAccess->{$method}({$args});",
-            "{$pad}    \$this->l2CollectionCacheStoreRows({$relation}, {$cacheKey}, {$data});",
+            "{$pad}    {$pending} = {$miss} ? {$data} : null;",
             "{$pad}}",
             ...$this->renderHydrateRows($statement, $data, $result, $indent, $depth),
+        ];
+    }
+
+    /** @return list<string> */
+    public function publish(string $cacheId, string $key, int $indent): array
+    {
+        $pending = $this->scope->local('__pendingList');
+        $relation = var_export($cacheId, true);
+        $pad = str_repeat(' ', $indent);
+        return [
+            "{$pad}if (isset({$pending})) {",
+            "{$pad}    \$this->l2CollectionCacheStoreRows({$relation}, {$key}, {$pending});",
+            "{$pad}    unset({$pending});",
+            "{$pad}}",
         ];
     }
 

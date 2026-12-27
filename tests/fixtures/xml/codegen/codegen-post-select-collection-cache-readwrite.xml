@@ -23,7 +23,7 @@
       property="comments"
       select="findCommentsByPost"
       column="post_id"
-      cacheUsage="read_write"
+      keyComparison="exactInteger" cacheUsage="read_write"
       cacheRegion="posts.comments.rw"
     />
   </resultMap>

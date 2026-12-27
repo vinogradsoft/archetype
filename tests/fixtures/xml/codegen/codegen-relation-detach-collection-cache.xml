@@ -17,7 +17,7 @@
       ownership="owned"
       deleteMode="detach"
       detach="detachUserProjects"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="users.projects.detach"
     />
     <collection
@@ -27,7 +27,7 @@
       ownership="owned"
       deleteMode="detach"
       detach="detachUserProject"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="users.projects.detach.child"
     />
   </resultMap>

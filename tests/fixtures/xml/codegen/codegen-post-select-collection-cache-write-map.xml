@@ -21,7 +21,7 @@
       property="comments"
       select="findCommentsByPost"
       column="post_id"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="posts.comments.write-map"
     />
   </resultMap>

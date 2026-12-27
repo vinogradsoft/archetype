@@ -60,15 +60,21 @@ PHP;
     {
         $id = $this->index();
         $suffix = $this === self::Entity ? 'Type' : 'Relation';
-        $emptyKey = $this === self::Entity ? '$key === null' : '$key === null || $key === \'\'';
+        $fallback = $this === self::Entity ? '' : <<<'PHP'
+        if ($key === \Archetype\Cache\CollectionCacheKey::EVICT_REGION) {
+            $this->l2CollectionCacheEvictRelationRegion($relationId);
+            return;
+        }
+
+PHP;
         $constant = 'L2_' . strtoupper($this->name) . '_CACHE_CONFIG';
         return <<<PHP
     private function l2{$this->name}CacheEvict(string {$id}, ?string \$key): void
     {
-        if ({$emptyKey}) {
+        if (\$key === null) {
             return;
         }
-        \$persister = \$this->l2{$this->name}CachePersister({$id});
+{$fallback}        \$persister = \$this->l2{$this->name}CachePersister({$id});
         try {
             \$persister?->evict(\$key);
         } catch (\\Throwable) {

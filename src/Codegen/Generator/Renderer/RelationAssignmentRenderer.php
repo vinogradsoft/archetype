@@ -61,6 +61,7 @@ final readonly class RelationAssignmentRenderer
                 : "{$pad}if ({$value} !== null) {";
             array_push($lines, ...$this->renderAssignment(
                 $item, $relation->backref, $owner, $indent + 4, $source,
+                exclusive: $collection && $path instanceof RelationSelect,
             ));
             $lines[] = "{$pad}}";
         }
@@ -126,6 +127,7 @@ final readonly class RelationAssignmentRenderer
         int $indent,
         ?string $source = null,
         bool $lazyLoad = false,
+        bool $exclusive = false,
     ): array {
         $pad = str_repeat(' ', $indent);
         $propExpr = var_export($assignment->property, true);
@@ -138,6 +140,14 @@ final readonly class RelationAssignmentRenderer
             $transactions[$source] = "{$source} !== {$readTx}";
         }
         $lines = [];
+        if ($exclusive) {
+            $existing = $this->scope->local('__linkedParent');
+            $error = var_export("Conflicting collection owners for backref '{$assignment->property}'", true);
+            $lines[] = "{$pad}{$existing} = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$objVar}, {$propExpr});";
+            $lines[] = "{$pad}if ({$existing} !== null && {$existing} !== {$valueExpr}) {";
+            $lines[] = "{$pad}    throw new \\UnexpectedValueException({$error});";
+            $lines[] = "{$pad}}";
+        }
         foreach ($transactions as $tx => $condition) {
             $lines[] = "{$pad}if ({$condition}) {";
             $lines[] = "{$pad}    \$this->identityStore->trackRelation({$tx}, {$objVar}, {$propExpr}, {$valueExpr});";

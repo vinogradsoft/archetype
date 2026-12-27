@@ -21,8 +21,12 @@ final class SqlLexer
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
      */
-    public static function scan(string $sql, SqlScan $mode, string $dialect = 'portable'): \Generator
-    {
+    public static function scan(
+        string $sql,
+        SqlScan $mode,
+        string $dialect = 'portable',
+        bool $rejectEscapedQuotes = false,
+    ): \Generator {
         $len = strlen($sql);
         $rules = SqlLexicalRules::forMode($dialect);
         $fragments = $mode === SqlScan::Fragments || $mode === SqlScan::Statement;
@@ -37,6 +41,7 @@ final class SqlLexer
         $parameterDialect = $raw && $dialect === 'portable' ? 'sqlite' : $dialect;
         $subscripts = 0;
         $portableDml = $mode === SqlScan::Dml && $dialect === 'portable';
+        $rejectEscapedQuotes = $rejectEscapedQuotes || $portableDml;
         $brackets = $rules->brackets || $portableDml || $mode === SqlScan::Columns;
         $continuedEscape = null;
         $skip = $mode->skipCharacters($brackets);
@@ -131,8 +136,9 @@ final class SqlLexer
                     if ($sql[$i] === $ch && ($sql[$i + 1] ?? '') !== $ch) {
                         break;
                     }
-                    if ($portableDml && $sql[$i] === '\\' && ($sql[$i + 1] ?? '') === $ch) {
-                        // The connection's string escaping mode determines whether the quote closes.
+                    if ($rejectEscapedQuotes && $sql[$i] === '\\' && ($sql[$i + 1] ?? '') === $ch) {
+                        // Pairs of backslashes were consumed together. At an odd one before
+                        // the matching delimiter the session determines whether the quote closes.
                         $i = $len;
                         break;
                     }

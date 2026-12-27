@@ -25,7 +25,7 @@ final class CodegenCollectionCachePartialKeyTest extends TestCase
     <id property="tenantId" column="tenant_id"/>
     <id property="id" column="post_id"/>
     <collection property="comments" select="comments" column="{tenantId=tenant_id, postId=post_id}"
-                cacheUsage="read_only" cacheRegion="posts.comments"/>
+                keyComparison="exactInteger" cacheUsage="read_only" cacheRegion="posts.comments"/>
   </resultMap>
   <resultMap id="Comment" type="Test\Integration\PartialKeyComment" update="updateComment">
     <id property="id" column="id"/>

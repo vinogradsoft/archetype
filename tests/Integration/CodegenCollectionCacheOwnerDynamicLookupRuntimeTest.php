@@ -32,11 +32,11 @@ final class CodegenCollectionCacheOwnerDynamicLookupRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postSlug' => 'alpha']);
+        $oldKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(['postSlug' => 'beta']);
-        $otherKey = self::collectionKey(['postSlug' => 'gamma']);
+        $newKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'beta']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'gamma']);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
@@ -65,11 +65,11 @@ final class CodegenCollectionCacheOwnerDynamicLookupRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postSlug' => 'alpha']);
+        $oldKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(['postSlug' => 'beta']);
-        $otherKey = self::collectionKey(['postSlug' => 'gamma']);
+        $newKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'beta']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'gamma']);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
@@ -98,11 +98,6 @@ final class CodegenCollectionCacheOwnerDynamicLookupRuntimeTest extends TestCase
             \Archetype\Codegen\Post\ExampleOwnerDynamicLookupCache\ExampleOwnerDynamicLookupCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

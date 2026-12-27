@@ -101,15 +101,6 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         }
     }
 
-    /** @var array<string,int> */
-    private const array PARAM_TYPE_MAP = [
-        'null'   => PDO::PARAM_NULL,
-        'int'    => PDO::PARAM_INT,
-        'string' => PDO::PARAM_STR,
-        'stream' => PDO::PARAM_LOB,
-        'bool'   => PDO::PARAM_BOOL,
-    ];
-
     /**
      * @param DbBindValues|null $bindValues
      * @return DbRows
@@ -418,7 +409,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     {
         $types = [];
         foreach ($values as $key => $raw) {
-            $type = $this->bindingType($raw);
+            $type = PdoBinding::type($raw);
             if ($type !== PDO::PARAM_STR && $type !== PDO::PARAM_NULL) {
                 if (count($values) === 1) {
                     return "\0" . $type . "\0" . $query;
@@ -474,7 +465,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $stmt = $entry->statement;
         $streams = [];
         foreach ($bindValues as $key => $raw) {
-            $type = $this->bindingType($raw);
+            $type = PdoBinding::type($raw);
             $value = is_array($raw) ? $raw[0] : $raw;
             $slot = is_int($key) ? $key + 1 : $key;
             if ($type === PDO::PARAM_LOB && is_resource($value)) {
@@ -502,48 +493,6 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $error = new PDOException("PDO statement failed with SQLSTATE {$info[0]}.");
         $error->errorInfo = $info;
         return $error;
-    }
-
-    private function bindingType(mixed $v): int
-    {
-        if (is_int($v)) {
-            return PDO::PARAM_INT;
-        }
-        if (is_string($v) || is_float($v)) {
-            return PDO::PARAM_STR;
-        }
-        if ($v === null) {
-            return PDO::PARAM_NULL;
-        }
-        if (is_bool($v)) {
-            return PDO::PARAM_BOOL;
-        }
-
-        if (is_array($v)) {
-            if (count($v) !== 2 || !array_is_list($v)) {
-                throw new \InvalidArgumentException('Expected a PDO binding pair [value, type].');
-            }
-            [$v, $type] = $v;
-            if (is_string($type)) {
-                $type = self::PARAM_TYPE_MAP[$type] ?? null;
-            }
-            if (!is_int($type) || (!in_array($type, self::PARAM_TYPE_MAP, true)
-                && $type !== (PDO::PARAM_STR | PDO::PARAM_STR_NATL)
-                && $type !== (PDO::PARAM_STR | PDO::PARAM_STR_CHAR))) {
-                throw new \InvalidArgumentException('Unknown PDO parameter type.');
-            }
-        } else {
-            $type = is_resource($v) ? PDO::PARAM_LOB : PDO::PARAM_STR;
-        }
-
-        if (is_resource($v)) {
-            if ($type !== PDO::PARAM_LOB || get_resource_type($v) !== 'stream') {
-                throw new \InvalidArgumentException('PDO stream parameters require PDO::PARAM_LOB.');
-            }
-        } elseif ($v !== null && !is_scalar($v) && !$v instanceof \Stringable) {
-            throw new \InvalidArgumentException('Invalid PDO parameter value.');
-        }
-        return $type;
     }
 
     private function safeLastInsertId(string $sql): ?string

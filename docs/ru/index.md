@@ -1,6 +1,6 @@
 # Archetype для PHP
 
-[Репозиторий](../../README.md) · [English documentation](../en/index.md)
+[Репозиторий](../../README.md) · [Планы развития (EN)](../../ROADMAP.md) · [English documentation](../en/index.md)
 
 > [!WARNING]
 > Archetype находится в разработке. До первого стабильного выпуска могут меняться API, маппинги и сгенерированный код. Для оценки используйте отдельную базу с тестовыми данными.

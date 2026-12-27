@@ -205,7 +205,7 @@ XML;
     {
         $maps = str_replace(
             'resultMap="Item" columnPrefix="item_"',
-            'resultMap="Item" column="{code=code,region=region}" select="items" selectBatchId="batch" batch="true" batchParam="keys"',
+            'resultMap="Item" column="{code=code,region=region}" select="items" selectBatchId="batch" batch="true" keyComparison="exactInteger" batchParam="keys"',
             self::MAPS
         );
         $page = self::PAGE;
@@ -272,7 +272,7 @@ XML;
     {
         $maps = str_replace(
             'resultMap="Item" columnPrefix="item_"',
-            'column="{regions=region}" select="byRegion" batch="true"',
+            'column="{regions=region}" select="byRegion" batch="true" keyComparison="exactInteger"',
             self::MAPS
         );
         return <<<XML
@@ -319,13 +319,13 @@ XML;
   <resultMap id="Owner" type="Test\Integration\CollectionPaging\Owner">
     <id property="region" column="owner_region"/>
     <id property="code" column="owner_code"/>
-    <collection property="items" column="{region=owner_region,code=owner_code}" select="items" batch="true" selectBatchId="batch"/>
+    <collection property="items" column="{region=owner_region,code=owner_code}" select="items" batch="true" keyComparison="exactInteger" selectBatchId="batch"/>
   </resultMap>
   <select id="all" resultMap="Owner">
     SELECT region AS owner_region, code AS owner_code FROM owners ORDER BY region, code
   </select>
   <select id="items" resultMap="Item">
-    SELECT id, region AS owner_region, code AS owner_code FROM items WHERE region = #{region} AND code = #{code}
+    SELECT id, region AS owner_region, code AS owner_code FROM items WHERE region = #{region} AND code = #{code} ORDER BY id
   </select>
   <select id="batch" resultMap="Item">
     SELECT id, region AS owner_region, code AS owner_code FROM items WHERE (region, code) IN
@@ -344,7 +344,7 @@ XML);
 
     private function scopedMapping(string $column, bool $batch = false): string
     {
-        $options = $batch ? ' batch="true" selectBatchId="byKeys" batchParam="keys"' : '';
+        $options = $batch ? ' batch="true" keyComparison="exactInteger" selectBatchId="byKeys" batchParam="keys"' : '';
         $maps = str_replace(
             'resultMap="Item" columnPrefix="item_"',
             'column="' . $column . '" select="items"' . $options,

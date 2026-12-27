@@ -6,11 +6,14 @@ namespace Archetype\Codegen\Planning;
 use Archetype\Codegen\Analysis\SqlTree;
 use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\SelectKeyIr;
+use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlNode;
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\AmbiguousSqlException;
+use Archetype\Sql\SqlBoundaries;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
 use Archetype\Sql\SqlFragments;
@@ -83,6 +86,9 @@ final class SqlPlanner
         $base = $target ?? ($upsert === 'mysql' ? SqlDialect::MySql : SqlDialect::PgSql);
         $grammar = SqlGrammar::forDialect($base);
         [$sensitive, $runtimeSyntax] = self::syntax($statement);
+        $mysqlPolicy = ($target === null || $target->lexerMode() === 'mysql') && $upsert !== 'pg' && $statement->hasSqlPolicy();
+        $checkQuotes = $mysqlPolicy && ($runtimeSyntax || self::canAssembleBackslash($statement));
+        $runtimeSyntax = $runtimeSyntax || $checkQuotes;
         $primary = self::variant(
             $statement, $params, $keys, $replacements, $inputs, $grammar,
             $sensitive !== [] || $upsert !== null, $runtimeSyntax, $target !== null,
@@ -103,6 +109,15 @@ final class SqlPlanner
                 }
             }
         }
+        if ($mysqlPolicy) {
+            // The MySQL variant can share the primary SQL. Check the actual result of
+            // comment removal, placeholder rewriting and policy composition as well.
+            $mysql = $alternatives['mysql'] ?? $primary;
+            SqlBoundaries::assertMySqlPolicyQuotes($mysql->sql, $statement->id);
+            if ($mysql->deferred?->predicate !== null) {
+                SqlBoundaries::assertMySqlPolicyQuotes($mysql->deferred->predicate, $statement->id);
+            }
+        }
         $lock = $grammar->lockClause($statement);
         $overrides = [];
         if ($target === null && $lock !== null) {
@@ -113,7 +128,30 @@ final class SqlPlanner
                 }
             }
         }
-        return new SqlPlan($keys, $primary, $alternatives, $selectKey, $lock, $overrides, $runtimeSyntax && $target === null);
+        $useClientSyntax = $runtimeSyntax && $target === null;
+        // A client without a dialect uses the primary variant. Check its fixed SQL once, including
+        // the predicate appended after a dynamic body. The actual body and provider arrive separately.
+        $requiresClientDialect = $useClientSyntax && $statement->select?->policyScopeParam !== null
+            && !SqlBoundaries::isPortable($primary->isLiteral() ? $primary->sql : ($primary->deferred->predicate ?? ''));
+        return new SqlPlan(
+            $keys, $primary, $alternatives, $selectKey, $lock, $overrides, $useClientSyntax, $requiresClientDialect, $checkQuotes,
+        );
+    }
+
+    private static function canAssembleBackslash(StatementIr $statement): bool
+    {
+        if (!$statement->isDynamic()) {
+            return $statement->inputs->textParams !== [] && str_contains($statement->sql, '\\');
+        }
+        // A delimiter and a backslash can come from different nodes, including loop separators.
+        foreach (SqlTree::nodes($statement->sqlNodes ?? []) as $node) {
+            if (($node instanceof SqlTextNode && str_contains($node->getSql(), '\\'))
+                || ($node instanceof SqlTrimNode && str_contains($node->getPrefix() . $node->getSuffix(), '\\'))
+                || ($node instanceof SqlForeachNode && str_contains($node->getOpen() . $node->getSeparator() . $node->getClose(), '\\'))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return \Generator<int, string> */
@@ -136,9 +174,11 @@ final class SqlPlanner
     private static function syntax(StatementIr $query): array
     {
         $mysql = $sqlite = false;
-        // The collector includes substitutions local to a foreach, absent from the method signature.
-        $runtime = $query->textSubstitution === 'raw' && $query->inputs->hasText;
-        $compose = $query->isDynamic() || $query->inputs->hasText || $query->select?->hasRuntimeOptions();
+        // Neither a provider's predicate nor raw substitutions (including foreach locals)
+        // can be classified from the mapper text.
+        $hasText = $query->inputs->hasText || $query->inputs->textParams !== [];
+        $runtime = $query->select?->policyScopeParam !== null || ($query->textSubstitution === 'raw' && $hasText);
+        $compose = $query->isDynamic() || $hasText || $query->select?->hasRuntimeOptions();
         foreach (self::sqlParts($query) as $sql) {
             $mysql = $mysql || SqlLexicalRules::variesOnMySql($sql);
             $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($sql);
@@ -244,15 +284,22 @@ final class SqlPlanner
         }
         $mode = 'portable';
         $runtime = $statement->select?->hasRuntimeOptions();
+        $checkPortable = $runtimeSyntax && !$fixed && ($deferred !== null || $runtime);
         if ($runtimeSyntax && $fixed) {
             $mode = $dialect->lexerMode();
+        } elseif ($statement->select?->policyScopeParam !== null) {
+            // Auto scopes use the client mode. Only dynamic key rewriting needs a mode
+            // during generation. The fixed part is checked once in plan().
+            $checkPortable = $nodes !== null || $textParams !== [];
+            if ($specialize && $nodes !== null && $replacements !== []) {
+                $mode = $dialect->lexerMode();
+            }
         } elseif (($specialize || ($fixed && $dialect === SqlDialect::PgSql))
             && ($nodes !== null || $textParams !== [] || $deferred !== null || $runtime)
         ) {
             $mode = self::runtimeMode($dialect, $sql, $nodes, $deferred);
         }
         $fields = $nodes !== null ? FieldSetPlanner::plan($statement, $inputs, $nodes, $dialect) : null;
-        $checkPortable = $runtimeSyntax && !$fixed && ($deferred !== null || $runtime);
         $requireWhere = $nodes !== null && in_array($statement->kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)
             && self::hasWhere($nodes);
         return new SqlVariant(

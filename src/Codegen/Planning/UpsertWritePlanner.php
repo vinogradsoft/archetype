@@ -60,7 +60,8 @@ final readonly class UpsertWritePlanner
                 $owner = $side === CrudSide::OWNER;
                 $lookup = $owner ? $config['ownerLookup'] : $config['targetLookup'];
                 $aliases = $owner ? $config['paramColumns'] : $config['targetKeyAliases'];
-                $key = $lookup?->mapId === $mapId && $aliases !== null
+                $key = $config['exactInteger'] && count($config['paramTypes']) === count($config['paramOrder'])
+                    && $lookup?->mapId === $mapId && $aliases !== null
                     ? $this->bindings($this->linked->resultColumns[$mapId]->map, $aliases) : null;
                 $collections[$relation] = array_key_exists($relation, $collections) && $collections[$relation] !== $key ? null : $key;
             }

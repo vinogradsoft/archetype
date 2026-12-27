@@ -10,6 +10,9 @@ final class ArrayCacheStore
     /** @var array<array-key, array<array-key, string>> */
     public array $queryRevisions = [];
 
+    /** @var array<array-key, array<array-key, int>> Active writers by namespace and query region. */
+    public array $pendingQueryInvalidations = [];
+
     /** @var array<string, array<array-key, array{expiresAt:float, value:mixed}>> */
     public array $values = [];
 
