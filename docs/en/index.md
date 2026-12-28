@@ -7,9 +7,15 @@
 >
 > We test Archetype on Linux. Windows is untested and currently unsupported.
 
-Start with a question you can answer by running a few lines of PHP. If you read a temperature of `12`, set it to `15` and load the station again, which value comes back?
+## Explore a Symfony application
 
-[Run the weather station](https://github.com/vinogradsoft/archetype-examples) or [build it step by step](getting-started.md). Try it twice, once with `flush()` and once without it. Each run starts with a fresh SQLite table in memory.
+[Run Archetype Weather Station](https://github.com/vinogradsoft/archetype-weather-station#run-locally) with Docker Compose. Choose **Developer Mode → Unit of Work → Run experiment**. Compare a PHP object with its PostgreSQL row before and after `flush()`. Which value changes back when the experiment rolls back the transaction?
+
+Then [follow a reading through RabbitMQ](https://github.com/vinogradsoft/archetype-weather-station#2-follow-a-reading-through-rabbitmq). Pause the worker and send a reading of **−1 °C**. The chart updates before the frost alert appears. Resume the worker and replay the event to see how the application handles duplicate deliveries.
+
+## Start with one SQLite mapper
+
+[Run the SQLite example](https://github.com/vinogradsoft/archetype-examples) or [build it step by step](getting-started.md). Read a temperature of `12`, set it to `15` and load the station again. Try it twice, once with `flush()` and once without it. Each run starts with a fresh table in memory.
 
 ## Explore the example
 

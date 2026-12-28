@@ -2,7 +2,7 @@
 
 [Справочник](README.md) · [Установка](installation.md)
 
-Библиотека и [приложение с метеостанцией](https://github.com/vinogradsoft/archetype-examples) лежат в разных репозиториях. Для запуска готового примера достаточно клонировать `archetype-examples` и выполнить в нём `composer install` и `composer demo`. В [пошаговом уроке](../tutorials/getting-started.md) приложение называется `weather/` и имеет ту же структуру.
+Библиотека и [пример на SQLite](https://github.com/vinogradsoft/archetype-examples) лежат в разных репозиториях. Для запуска готового примера достаточно клонировать `archetype-examples` и выполнить в нём `composer install` и `composer demo`. В [пошаговом уроке](../tutorials/getting-started.md) приложение называется `weather/` и имеет ту же структуру.
 
 ## Приложение
 
@@ -28,6 +28,8 @@ weather/
 Подключите [автозагрузку обоих каталогов](installation.md#автозагрузка-сгенерированных-классов). В репозитории приложения достаточно хранить интерфейсы, классы модели и маппинг. Пересобирайте PHP-код при изменении контракта и включайте результат в поставку приложения.
 
 Приложение само определяет таблицы и способ их создания. Для SQLite из учебника таблица создаётся в `run.php`. Для постоянной базы используйте миграции своего приложения.
+
+В [«Метеопосте» на Symfony](https://github.com/vinogradsoft/archetype-weather-station/blob/main/README_RU.md) миграции PostgreSQL находятся в `api/migrations/`. Сопоставьте [классы двух контекстов](https://github.com/vinogradsoft/archetype-weather-station/tree/main/api/src) с [каталогами XML-маппингов](https://github.com/vinogradsoft/archetype-weather-station/tree/main/api/mappers). После `make generate` реализации репозиториев появятся в `api/var/generated/`.
 
 ## Исходники библиотеки
 

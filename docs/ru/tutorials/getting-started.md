@@ -4,7 +4,7 @@
 
 Прочитаем показание метеостанции, изменим температуру и проверим сохранённое значение. При каждом запуске пример сам создаёт таблицу в памяти. Понадобятся PHP 8.4+, Composer 2.2+, расширения DOM, Tokenizer и PDO SQLite. Сервер базы данных и файл окружения не нужны.
 
-Чтобы сразу запустить [готовый пример](https://github.com/vinogradsoft/archetype-examples), клонируйте его и выполните в нём `composer install` и `composer demo`. Если в `composer.lock` примера закреплена старая версия со встроенным SQL-шлюзом, ей понадобится и cURL. Дальше мы соберём это же приложение с нуля.
+Чтобы сразу запустить [готовый пример на SQLite](https://github.com/vinogradsoft/archetype-examples), клонируйте репозиторий и выполните в нём `composer install` и `composer demo`. Дальше мы соберём это же приложение с нуля.
 
 ## Создайте приложение
 
@@ -185,4 +185,6 @@ echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
 
 Если PHP не нашёл `WeatherRegistry`, проверьте [пути PSR-4](../reference/installation.md#автозагрузка-сгенерированных-классов), выполните `composer dump-autoload` после их изменения и повторите генерацию. При ошибке `could not find driver` убедитесь, что в выводе `php -m` есть `pdo_sqlite`.
 
-В [следующем уроке](first-crud.md) вы добавите в это же приложение репозиторий пользователей. Если хотите подробнее разобраться в `flush()`, переходите к [Unit of Work](using-unit-of-work.md). Все параметры команд собраны в [справочнике CLI](../reference/cli-reference.md).
+Что будет, если после `flush()` откатить транзакцию? [Проведите опыт в «Метеопосте»](https://github.com/vinogradsoft/archetype-weather-station/blob/main/README_RU.md#1-что-сохраняет-orm) и сравните объект PHP со строкой PostgreSQL. Это отдельное приложение на Symfony. Для запуска нужен Docker Compose.
+
+В [следующем уроке](first-crud.md) вы добавите в приложение на SQLite репозиторий пользователей. Если хотите подробнее разобраться в `flush()`, переходите к [Unit of Work](using-unit-of-work.md). Все параметры команд собраны в [справочнике CLI](../reference/cli-reference.md).

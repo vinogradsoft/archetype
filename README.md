@@ -1,21 +1,26 @@
 # Archetype
 
+Archetype is a SQL-first ORM for PHP 8.4+ built on the Data Mapper pattern. You write SQL in XML or PHP attributes and declare a PHP interface. At build time, Archetype checks the mapping and generates the code that binds arguments, runs queries and builds objects.
+
 > [!WARNING]
-> **Pre-release software.** Archetype is under active development. APIs, mappings and generated code can change between commits. Use a disposable database for evaluation. Avoid production data until a stable release.
->
-> We test Archetype on Linux. Windows is untested and currently unsupported.
+> **Pre-release software.** We test Archetype on Linux. Windows is untested and currently unsupported.
+> APIs, mappings and generated code can change between commits. Use a disposable database with test data.
 
-[English documentation](docs/en/index.md) · [Документация на русском](docs/ru/index.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[Weather Station](https://github.com/vinogradsoft/archetype-weather-station) · [SQLite quick start](#try-it-locally) · [English docs](docs/en/index.md) · [На русском](docs/ru/index.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-Composer archives omit the guides and roadmap. [Browse the repository on GitHub](https://github.com/vinogradsoft/archetype) and select the revision shown by `composer show vinogradsoft/archetype` to match your installation.
+## See Archetype in action
 
-Archetype is an experimental Data Mapper ORM for PHP 8.4+. You write the SQL and the PHP interface you want to call. At build time, Archetype checks that the two agree and generates the PHP code that binds arguments, runs queries and builds objects.
+What happens to a PHP object when you roll back a transaction? [Run Weather Station](https://github.com/vinogradsoft/archetype-weather-station#run-locally) with Docker Compose. Open **Developer Mode → Unit of Work → Run experiment**.
 
-I wanted to keep ordinary PHP objects independent of the database and still be able to review the SQL that saves them. In the example below, you can trace a change to a single property all the way to its `UPDATE` statement.
+After `flush()`, both the object and the row on the same connection show `suspended`. Rollback restores the PostgreSQL row to `active`. The original PHP object still says `suspended`.
+
+![Weather Station compares the PHP object and the PostgreSQL row before and after flush, rollback and reload.](https://raw.githubusercontent.com/vinogradsoft/archetype-weather-station/f5b97b77584ea54eeeba7f1dc94e6f5d6d475856/docs/unit-of-work-en.png)
+
+Expand **SQL statements executed** and compare the `UPDATE` with [the station mapping](https://github.com/vinogradsoft/archetype-weather-station/blob/main/api/mappers/observations/stations.xml). In the same Symfony app, [pause the worker and replay a RabbitMQ event](https://github.com/vinogradsoft/archetype-weather-station#2-follow-a-reading-through-rabbitmq) to see why two deliveries produce one frost alert.
 
 ## A mapper in use
 
-Suppose an existing database stores temperatures in `degrees_c`. The application calls that property `temperature`. Here is the interface from the [SQLite tutorial](docs/en/getting-started.md).
+In the [SQLite tutorial](docs/en/getting-started.md), a single mapper connects the `degrees_c` column to the `temperature` property of a `Station`. The application calls this interface.
 
 ```php
 interface Observations
@@ -68,7 +73,7 @@ When upgrading from a build that injected maps on first use, [migrate the factor
 
 ## Try it locally
 
-The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, Tokenizer and PDO SQLite. Composer installs Archetype from GitHub.
+The [SQLite example](https://github.com/vinogradsoft/archetype-examples) runs the mapper above against an in-memory database. You need PHP 8.4+, Composer 2.2+, DOM, Tokenizer and PDO SQLite. Composer installs Archetype from GitHub at the revision in the example's `composer.lock`.
 
 ```sh
 git clone https://github.com/vinogradsoft/archetype-examples.git
@@ -77,9 +82,7 @@ composer install
 composer demo
 ```
 
-You should see `12` and then `15`. To see what `flush()` does, comment out just that line in [run.php](https://github.com/vinogradsoft/archetype-examples/blob/main/run.php) and run `composer demo` again. The second query now reads `12` from SQLite.
-
-The demo uses the revision in its own `composer.lock`. Older revisions with the built-in SQL gateway also require cURL. If you update it to a build that requires `SessionContext`, use the shared context shown above in `run.php` and rerun `composer demo` to regenerate the classes.
+You should see `12` and then `15`. Comment out only `$work->flush();` in [run.php](https://github.com/vinogradsoft/archetype-examples/blob/main/run.php) and run `composer demo` again. This time you get `12` twice. The script clears the managed state before the second read, so it sees the original value stored in SQLite.
 
 Build the same application step by step [in English](docs/en/getting-started.md) or [на русском](docs/ru/tutorials/getting-started.md).
 
@@ -109,6 +112,8 @@ php bin/archetype codegen --in tests/fixtures/xml/e2e --out var/generated --dry-
 Check the [changelog](CHANGELOG.md) before upgrading. Feedback is especially helpful when it includes the mapping, the SQL you expected and what happened instead. See [Contributing](CONTRIBUTING.md) for test instructions and [Security](SECURITY.md) for private reports.
 
 ## Further reading
+
+Composer archives omit the guides and roadmap. [Browse the repository on GitHub](https://github.com/vinogradsoft/archetype) and select the revision shown by `composer show vinogradsoft/archetype` to match your installation.
 
 - [Mapping SQL to PHP](docs/en/mapping.md) and the [XML schema](resources/xsd/mapper-v1.xsd)
 - [Object identity, writes and transactions](docs/en/runtime.md)
