@@ -13,9 +13,15 @@
 
 Так работает паттерн Data Mapper. Код метеостанции ничего не знает о таблицах, а разработчик видит SQL для чтения и записи.
 
+## Метеопост на Symfony
+
+[Запустите «Метеопост»](https://github.com/vinogradsoft/archetype-weather-station/blob/main/README_RU.md#запуск) через Docker Compose. Выберите **RU**, затем **Режим разработчика → Unit of Work → Провести опыт**. Сравните статус станции в PHP и в PostgreSQL до и после `flush()`. Что изменится при откате транзакции?
+
+Затем [проследите путь замера через RabbitMQ](https://github.com/vinogradsoft/archetype-weather-station/blob/main/README_RU.md#2-как-замер-становится-предупреждением). Приостановите воркер и передайте **−1 °C**. График обновится раньше, чем появится предупреждение о заморозках. Возобновите обработку и повторите доставку события. Предупреждение останется одно.
+
 ## Первый запуск
 
-Скачайте [готовое приложение с метеостанцией](https://github.com/vinogradsoft/archetype-examples). Понадобятся PHP 8.4+, Composer 2.2+, DOM, Tokenizer и PDO SQLite. Если в `composer.lock` примера закреплена старая версия со встроенным SQL-шлюзом, ей понадобится и cURL.
+Для первого запуска без Docker подойдёт [пример с одним маппером на SQLite](https://github.com/vinogradsoft/archetype-examples). Понадобятся PHP 8.4+, Composer 2.2+, DOM, Tokenizer и PDO SQLite.
 
 ```sh
 git clone https://github.com/vinogradsoft/archetype-examples.git

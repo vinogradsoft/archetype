@@ -4,7 +4,7 @@
 
 Read the temperature at a weather station, change it and verify the stored value. The example creates a table in memory on each run. You need PHP 8.4+, Composer 2.2+, DOM, Tokenizer and PDO SQLite. No database server or environment file is involved.
 
-To run the finished application, clone [archetype-examples](https://github.com/vinogradsoft/archetype-examples) and run `composer install` followed by `composer demo` there. If the example locks an older revision with the SQL gateway, that revision also needs cURL. The steps below build the same application from scratch.
+To run the finished [SQLite example](https://github.com/vinogradsoft/archetype-examples), clone the repository and run `composer install` followed by `composer demo`. The steps below build the same application from scratch.
 
 ## Create an application
 
@@ -183,5 +183,7 @@ Run `php run.php` and compare the output with these two readings.
 Now insert `$weather->changeTemperature($station);` just before `$work->flush();`. The script prints `12` and `15` again. The direct call saves the temperature and updates the station's snapshot. The flush skips that edit, so SQLite receives one `UPDATE`. Remove the extra line. For ordinary edits, `flush()` alone is enough. See [when a direct call updates the snapshot](runtime.md#call-an-update-directly).
 
 If `WeatherRegistry` is missing, check the PSR-4 paths, run `composer dump-autoload` after changing them and repeat generation. A missing driver means that the CLI PHP binary needs PDO SQLite. The table disappears when the process exits.
+
+To see what happens when a transaction rolls back after `flush()`, try the [Unit of Work experiment in Archetype Weather Station](https://github.com/vinogradsoft/archetype-weather-station#1-see-when-the-orm-writes-a-change). This separate Symfony application uses PostgreSQL and runs with Docker Compose.
 
 Continue with the [mapping guide](mapping.md), [runtime guide](runtime.md) or [command reference](cli.md).

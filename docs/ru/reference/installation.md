@@ -14,7 +14,7 @@ Archetype тестируется на Linux. Работу на Windows не пр
 
 ### С GitHub
 
-Так подключена ORM в [приложении с метеостанцией](https://github.com/vinogradsoft/archetype-examples). Если вы клонировали сам пример, достаточно выполнить `composer install`. Для своего приложения укажите адрес репозитория и установите библиотеку.
+Так подключена ORM в [примере на SQLite](https://github.com/vinogradsoft/archetype-examples). Если вы клонировали сам пример, достаточно выполнить `composer install`. Для своего приложения укажите адрес репозитория и установите библиотеку.
 
 ```sh
 composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype

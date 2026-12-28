@@ -15,7 +15,7 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 - Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: \Archetype\Sql\SqlDialect::PgSql` to `compileXml()` or `compileAttributes()`.
 - Use `codegen --managed --out <directory>` with all active inputs to remove obsolete classes. Start with an empty directory and retain `.archetype-codegen.json`. Preview changes with `--list --dry-run`. Additive generation remains the default.
 - Repeat `--in` in `xml:merge`, `diagnostics` and `codegen` to apply XML files and directories in the order supplied. For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each directory is sorted by resolved path. Repeated files apply once at their last position.
-- A runnable SQLite tutorial in English and Russian. A package test installs the distribution and runs the documented application.
+- [Archetype Weather Station](https://github.com/vinogradsoft/archetype-weather-station) demonstrates generated repositories, PostgreSQL transactions and RabbitMQ in a Symfony application. The [SQLite tutorial](https://github.com/vinogradsoft/archetype-examples) covers one mapper. A package test installs the distribution and runs the tutorial in English and Russian.
 - Validation of schema snapshot JSON before generating a migration. An empty schema must explicitly contain `tables`.
 
 ### Changed
