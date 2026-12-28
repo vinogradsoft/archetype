@@ -27,10 +27,7 @@ final readonly class SqlPolicyPlan
 
     public static function needed(StatementIr $statement): bool
     {
-        return $statement->tenantParam !== null || ($statement->select->globalFilters ?? []) !== []
-            || ($statement->select?->softDeleteColumn !== null && $statement->select->withDeletedParam === null)
-            || ($statement->insert->policyValues ?? []) !== [] || ($statement->update->auditAssignments ?? []) !== []
-            || $statement->insert?->returning !== null;
+        return $statement->hasSqlPolicy(includeRuntime: false) || $statement->insert?->returning !== null;
     }
 
     /**

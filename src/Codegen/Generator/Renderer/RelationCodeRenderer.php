@@ -160,9 +160,13 @@ PHP;
         $lines = ["{$pad}if (!isset({$entry})) {"];
         array_push($lines, ...$this->renderJoinedObject($node, $object, $key, $row, $indent + 4, $plan));
         $lines[] = "{$pad}    {$entry} = {$object};";
-        array_push($lines, ...$this->selects->renderForOwner($node, $object, $row, $indent + 4, $plan));
-        if ($node->resultMap->hasDiscriminator()) {
+        array_push($lines, ...$this->selects->renderForOwner($node, $object, $row, $indent + 4, $plan, $key));
+        $checks = $this->selects->renderRepeatedOwner($node, $entry, $key, $row, $indent + 4);
+        if ($node->resultMap->hasDiscriminator() || $checks !== []) {
             $lines[] = "{$pad}} else {";
+            array_push($lines, ...$checks);
+        }
+        if ($node->resultMap->hasDiscriminator()) {
             $prefix = var_export($node->prefix, true);
             foreach ($this->identityMapRenderer->renderTypeCheck($node->resultMap, '$this', $entry, $row, $prefix) as $check) {
                 $lines[] = "{$pad}    {$check}";

@@ -152,7 +152,7 @@ XML;
 <mapper namespace="Test\CollectionCases" classPrefix="Batch" interface="Test\Integration\CollectionCases\BatchLookup">
   <resultMap id="Owner" type="Test\Integration\CollectionCases\Owner" assign="setter">
     <id property="id" column="id"/>
-    <collection property="items" select="items" column="group_id" batch="true"
+    <collection property="items" select="items" column="group_id" batch="true" batchPositionColumn="list_pos"
                 collectionClass="Test\Integration\CollectionCases\Merging"/>
   </resultMap>
   <resultMap id="Item" type="Test\Integration\CollectionCases\Item">
@@ -163,8 +163,9 @@ XML;
     SELECT 1 AS id, 0 AS group_id UNION ALL SELECT 2, 0 UNION ALL SELECT 3, NULL
   </select>
   <select id="items" resultMap="Item">
-    SELECT 9 AS id, 0 AS group_id WHERE 0 IN
-    <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    <foreach collection="ids" item="id" index="pos" separator=" UNION ALL " empty="error">
+      SELECT #{pos} AS list_pos, 9 AS id, 0 AS group_id WHERE 0 = #{id}
+    </foreach>
   </select>
 </mapper>
 XML);
@@ -177,7 +178,7 @@ XML);
         });
         $registry = $mapping->symbols->registry;
         [$first, $second, $empty] = $registry::create($clients, new SessionContext())->owners();
-        self::assertSame([[], [0]], $bindings);
+        self::assertSame([[], [0, 0]], $bindings);
         self::assertNotSame($first->items, $second->items);
         self::assertSame(9, $first->items[0]->id);
         self::assertSame($first->items[0], $second->items[0]);

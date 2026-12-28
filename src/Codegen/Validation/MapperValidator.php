@@ -102,14 +102,15 @@ final class MapperValidator
 
         foreach ($linked->statements as $method) {
             try {
-                $policies->validateBindings($method->statement);
+                $policies->validateBindings($method);
+                $policies->validateSql($method->statement, $linked->dialect);
                 if ($method->writeMap !== null && $mapper->getInterface() === null) {
                     $this->validateGeneratedWriteParam($method);
                 }
                 if ($method->statement->select !== null) {
                     $selects->validateStatement($linked->features, $method);
                 } elseif ($method->statement->insert !== null) {
-                    UpsertValidator::validate($method->statement, $linked->dialect);
+                    UpsertValidator::validate($mapper, $method->statement, $linked->dialect);
                 }
             } catch (MappingException $error) {
                 throw $error->inStatement($method->statement);

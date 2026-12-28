@@ -97,11 +97,11 @@ if ($tx instanceof TransactionCapabilitiesProvider && !$tx->supportsTransactions
 Для PDO эта проверка учитывает и уровень вложенности, и `PDO::inTransaction()`.
 Это важно, если сервер уже завершил транзакцию, например после DDL в MySQL.
 
-PDO поддерживает транзакции. У [HTTP-клиента](../cookbook/http-transport.md) исполнитель `NoopTransactionExecutor('http')` сообщает `supportsTransactions() === false`.
+Если [собственный клиент](configuration.md#собственный-провайдер) работает без транзакций БД, можно вернуть из `getTransactionManager()` исполнитель `NoopTransactionExecutor`. Он сообщает `supportsTransactions() === false`.
 
 У `NoopTransactionExecutor` есть логические уровни для обработчиков завершения.
-Вне такого уровня `commit()` и `rollBack()` возвращают `false`. HTTP-запросы
-уже отправлены к моменту отката и его действие на них не распространяется.
+Вне такого уровня `commit()` и `rollBack()` возвращают `false`. Откат логического
+уровня не отменяет операции, уже выполненные внешним сервисом.
 
 ## Явное управление
 
@@ -297,8 +297,8 @@ $clients->withTransaction(['default', 'analytics'], static function (array $tx) 
 объекта `TransactionExecutor`. Клиенты с одинаковым `connection_name` участвуют
 независимо. Несколько имён одного подключения используют общую транзакцию.
 Нужен хотя бы один участник. Координатор проверяет всех участников до открытия
-первой транзакции. Клиент с `supportsTransactions() === false`, например HTTP,
-вызовет `InvalidArgumentException`.
+первой транзакции. Если исполнитель сообщает `supportsTransactions() === false`,
+координатор выбросит `InvalidArgumentException`.
 
 Если переданная функция выбросит исключение, исполнитель попытается откатить транзакции в обратном порядке.
 При сбое отката `withTransaction()` выбрасывает `RuntimeException` с исходным

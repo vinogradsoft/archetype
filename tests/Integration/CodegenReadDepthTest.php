@@ -207,7 +207,7 @@ final class CodegenReadDepthTest extends TestCase
         yield 'direct' => ['Direct', '', false];
         yield 'independent limits' => ['TwoBounds', '', false, 'maxDepth="3"'];
         yield 'collection cache' => ['Cached', 'cacheUsage="read_only"', true];
-        $batch = 'batch="true" selectBatchId="linksByIds" batchChunk="1"';
+        $batch = 'batch="true" batchPositionColumn="list_pos" selectBatchId="linksByIds" batchChunk="1"';
         yield 'batch' => ['Batch', $batch, false];
         yield 'cached batch' => ['CachedBatch', $batch . ' cacheUsage="read_only"', true];
     }
@@ -239,15 +239,17 @@ final class CodegenReadDepthTest extends TestCase
                 SELECT id * 10 AS next_id, parent_id FROM nodes WHERE id * 10 = #{id}
               </select>
               <select id="linksByIds" resultMap="Link">
-                SELECT id * 10 AS next_id, parent_id FROM nodes WHERE id * 10 IN
-                <foreach collection="ids" item="id" separator="," open="(" close=")">#{id}</foreach>
+                <foreach collection="ids" item="id" index="pos" separator=" UNION ALL " empty="error">
+                  SELECT #{pos} AS list_pos, id * 10 AS next_id, parent_id FROM nodes WHERE id * 10 = #{id}
+                </foreach>
               </select>
             </mapper>
             XML, 'owner', [
                 'owner' => $limits, 'owners' => [],
                 'links' => $batch ? [] : $limits, 'linksByIds' => $batch ? $limits : [],
             ]);
-        $cold = [[3], [30], [2], [20], [1]];
+        $arg = static fn(int $id) => $batch ? [0, $id] : [$id];
+        $cold = [[3], $arg(30), [2], $arg(20), [1]];
         foreach ([$cold, $cached ? [[3], [2], [1]] : $cold] as $expected) {
             $this->calls = [];
             $mapper = $registry::create($this->clients, new SessionContext(), $this->cache);
@@ -267,14 +269,14 @@ final class CodegenReadDepthTest extends TestCase
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('Owner.links', $error->getMessage());
         }
-        // Direct collection loads publish rows before hydration, batches publish after it succeeds.
-        self::assertSame($name === 'Cached' ? [[5], [50], [5], [5]] : [[5], [50], [5], [50], [5]], $this->calls);
+        // Neither loader may publish an incomplete recursive read.
+        self::assertSame([[5], $arg(50), [5], $arg(50), [5]], $this->calls);
         if ($batch) {
             $this->calls = [];
             $roots = $mapper->owners();
             self::assertSame([4, 3], array_column($roots, 'id'));
             self::assertSame($roots[0]->links[0]->owner, $roots[1]->links[0]->owner);
-            self::assertSame($cached ? [[], [40], [2], [1]] : [[], [40], [30], [2], [20], [1]], $this->calls);
+            self::assertSame($cached ? [[], $arg(40), [2], [1]] : [[], $arg(40), $arg(30), [2], $arg(20), [1]], $this->calls);
         }
     }
 }

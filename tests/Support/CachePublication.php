@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Support;
 
-use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
@@ -147,17 +146,19 @@ final class CachePublication
         Assert::assertSame(0, $this->log->regionSummary(self::LISTS)['regionEvictions']);
     }
 
-    public function revision(): ?string
+    public function revision(): string
     {
-        return $this->read->getQueryRevisions()->current(self::QUERY);
+        $stamp = $this->read->getQueryRevisions()->current(self::QUERY);
+        Assert::assertNotNull($stamp);
+        return $stamp;
     }
 
-    public function assertPending(string $stamp): void
+    public function assertPending(): void
     {
         Assert::assertSame(0, $this->log->summary()['evictions']);
         Assert::assertSame(0, $this->log->summary()['regionEvictions']);
         Assert::assertSame(0, $this->log->summary()['puts']);
-        Assert::assertSame($this->read instanceof ArrayL2CacheFactory ? $stamp : null, $this->revision());
+        Assert::assertNull($this->read->getQueryRevisions()->current(self::QUERY));
         $this->assertCommittedRows();
     }
 
@@ -210,7 +211,6 @@ final class CachePublication
     {
         $this->warm();
         $stamp = $this->revision();
-        Assert::assertNotNull($stamp);
         $insert = str_contains($operation, 'insert');
         $move = str_contains($operation, 'partial');
         $direct = str_starts_with($operation, 'direct');
@@ -252,7 +252,7 @@ final class CachePublication
         $query = "SELECT user_id FROM cache_projects WHERE id = {$id}";
         Assert::assertSame($expected, $this->db->select($query)[0]['user_id'] ?? null);
         Assert::assertSame($old, $this->peer->select($query)[0]['user_id'] ?? null);
-        $this->assertPending($stamp);
+        $this->assertPending();
         Assert::assertSame($expected, $this->writer->project($id)?->userId);
         if ($nested) {
             if ($finish === 'rollback savepoint') {
@@ -260,7 +260,7 @@ final class CachePublication
                 Assert::assertSame($stamp, $this->revision());
             } else {
                 Assert::assertTrue($tx->commit());
-                $this->assertPending($stamp);
+                $this->assertPending();
             }
             Assert::assertNull($observed);
         }
@@ -323,11 +323,10 @@ final class CachePublication
         $this->assertNoReplay();
     }
 
-    public function checkSuccessfulBatch(bool $graph): void
+    public function checkSuccessfulBatch(bool $graph, bool $wholeRegion = false): void
     {
         $this->warm();
         $stamp = $this->revision();
-        Assert::assertNotNull($stamp);
         $this->writer->project(41);
         $tx = $this->db->getTransactionManager();
         Assert::assertTrue($tx->beginTransaction());
@@ -339,7 +338,7 @@ final class CachePublication
         Assert::assertSame(['select', 'select', 'select', 'update', 'update', 'update'], array_column($this->sql, 0));
         Assert::assertNull($this->context->identityMap->get(Project::class, '41'));
         Assert::assertNull($this->context->snapshotMap->get(Project::class, '41'));
-        $this->assertPending($stamp);
+        $this->assertPending();
         Assert::assertTrue($tx->commit());
         Assert::assertNotSame($stamp, $this->revision());
         Assert::assertSame(1, $this->log->regionSummary(self::QUERY)['regionEvictions']);
@@ -347,7 +346,15 @@ final class CachePublication
         Assert::assertSame($graph ? 3 : 0, $entities['evictions']);
         Assert::assertSame($graph ? 0 : 1, $entities['regionEvictions']);
         Assert::assertSame([8, 7, null], array_column($this->peer->select('SELECT user_id FROM cache_projects ORDER BY id'), 'user_id'));
-        $this->assertListsEvicted([7, 8, 9]);
+        if ($wholeRegion) {
+            Assert::assertSame(1, $this->log->regionSummary(self::LISTS)['regionEvictions']);
+            Assert::assertSame(0, $this->log->regionSummary(self::LISTS)['evictions']);
+            foreach ([7, 8, 9, 10] as $id) {
+                Assert::assertFalse($this->reader()->containsCollection(self::RELATION, ['userId' => $id]));
+            }
+        } else {
+            $this->assertListsEvicted([7, 8, 9]);
+        }
         $this->assertCommittedRows();
         $this->assertNoReplay();
     }
@@ -356,7 +363,6 @@ final class CachePublication
     {
         $this->warm();
         $stamp = $this->revision();
-        Assert::assertNotNull($stamp);
         $managed = $this->writer->project(41);
         $snapshot = $this->context->snapshotMap->get(Project::class, '41');
         $tx = $this->db->getTransactionManager();
@@ -388,12 +394,12 @@ final class CachePublication
             Assert::assertSame(8, $this->writer->project(41)->userId);
         }
         if ($finish !== 'autocommit') {
-            $this->assertPending($stamp);
+            $this->assertPending();
             if ($finish === 'rollback savepoint') {
                 Assert::assertTrue($tx->rollBack());
             } elseif ($finish === 'release savepoint + rollback') {
                 Assert::assertTrue($tx->commit());
-                $this->assertPending($stamp);
+                $this->assertPending();
             }
             $outerCommit = $finish === 'commit' || $finish === 'rollback savepoint';
             Assert::assertTrue($outerCommit ? $tx->commit() : $tx->rollBack());

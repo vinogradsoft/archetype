@@ -16,6 +16,7 @@ php "$root/tests/Package/prepare.php" "$work/library.zip"
 cd "$work/app"
 composer install --no-dev --prefer-dist --no-interaction --no-progress --no-plugins --no-scripts
 composer validate --strict
+composer check-platform-reqs --no-dev
 
 package=vendor/vinogradsoft/archetype
 diff -r "$root/src" "$package/src"
@@ -151,6 +152,29 @@ composer dump-autoload --no-dev --classmap-authoritative --strict-psr
 vendor/bin/archetype list --raw > /dev/null
 php run-attributes.php > actual.txt
 diff -u expected-attributes.txt actual.txt
-php provider.php > actual.txt
-printf '42\n' | diff -u - actual.txt
+# Reuse the tutorial connection in both migration examples.
+for language in en ru; do
+    php -r '
+        require "provider.php";
+        $catalog = $clients->get("reports");
+        require "direct-{$argv[1]}.php";
+        if ($clients->get("http") !== $catalog) {
+            throw new RuntimeException("Direct registration lost the original connection name.");
+        }
+
+        $calls = [];
+        $openClient = static function (string $name, array $params) use ($catalog, &$calls) {
+            $calls[] = [$name, $params];
+            return $catalog;
+        };
+        require "factory-{$argv[1]}.php";
+        if ($calls !== []) {
+            throw new RuntimeException("Registration must leave the connection unopened.");
+        }
+        if ($clients->get("http") !== $catalog || $calls !== [["http", ["source" => "catalog"]]]) {
+            throw new RuntimeException("The factory must receive the original connection name and settings.");
+        }
+    ' "$language" > actual.txt
+    printf '42\n' | diff -u - actual.txt
+done
 echo 'Distribution, SQLite guides, CRUD, managed state, transactions, PHP attributes, hybrid mappings and client providers verified.'

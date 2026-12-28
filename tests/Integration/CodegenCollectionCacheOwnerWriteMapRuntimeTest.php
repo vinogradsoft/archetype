@@ -32,10 +32,10 @@ final class CodegenCollectionCacheOwnerWriteMapRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $key = self::collectionKey(['postSlug' => 'alpha']);
+        $key = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($key, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['postSlug' => 'beta']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'beta']);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -60,10 +60,10 @@ final class CodegenCollectionCacheOwnerWriteMapRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $key = self::collectionKey(['postSlug' => 'alpha']);
+        $key = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($key, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['postSlug' => 'beta']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'beta']);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -88,11 +88,6 @@ final class CodegenCollectionCacheOwnerWriteMapRuntimeTest extends TestCase
             \Archetype\Codegen\Post\ExampleOwnerWriteMapCache\ExampleOwnerWriteMapCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

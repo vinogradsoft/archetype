@@ -57,7 +57,7 @@ Write `#{id} AS id` with a space and put the whole path inside the braces, as in
 
 Use `CAST(#{id} AS INTEGER)` for portable casts. When SQLite is a possible target, including in `auto`, the compiler rejects `#{id}::int` and `#{id}(arg)`. SQLite reads the suffix as part of the parameter name and can write `NULL` even when the update reports success.
 
-This check also applies when a `raw` substitution supplies the suffix at runtime. In automatic mode a client without a declared dialect, including an HTTP gateway, follows the SQLite rule. Select a fixed dialect only when it matches the remote database.
+This check also applies when a `raw` substitution supplies the suffix at runtime. In automatic mode a client without a declared dialect follows the SQLite rule. Select a fixed dialect only when it matches the target database.
 
 Mapper SQL rejects positional markers such as `?` and `?1`. Declare inputs with `#{name}`. For PostgreSQL casts such as `#{id}::int` and JSON operators select `--dialect pg`. Double a question mark in an operator for PDO, as in `payload ?? #{key}`. Question marks in strings and comments remain literal.
 
@@ -254,6 +254,12 @@ Regenerate the mapper and data access classes together. Check `inputs` in [`expl
 
 Direct calls bind the tenant and audit actor supplied by the application. For generated graph calls, [set them on the session](runtime.md#set-the-tenant-and-author-for-graph-writes) before scheduling a write. An active policy argument takes precedence over a matching field or write column.
 
+Give each active policy role in a method its own PHP argument. The compiler compares the names for `tenantParam`, `withDeletedParam`, `policyScopeParam`, `auditActorParam` and the arguments used by `globalFilter`. Names are case-sensitive. A [table lookup in `selectKey`](#read-the-key-after-an-insert) shares the insert's arguments, so its filter also needs a separate input. A connection-local key function uses no such filter.
+
+Both mapper and statement filters can reuse `#{filter.active}` or read other fields of `$filter`. Keep `$filter` separate from the scope provider. Ordinary SQL can reference a policy argument, and the same actor can supply both creator and editor on insert. Other methods and disabled policies reserve no names.
+
+**When upgrading**, split any shared argument in the mapping, the PHP interface if present and all callers before regenerating the mapper. For example, use `tenantParam="orgId"` and `withDeletedParam="includeDeleted"` with `history(int $orgId, bool $includeDeleted)`. Call `$stations->history($orgId, $canViewDeleted)`. For writes, pass the actor ID separately from the organisation ID.
+
 Each configured `tenantColumn`, `auditCreatedByColumn` or `auditUpdatedByColumn` can identify only one property in a `resultMap` or `writeMap`. The compiler drops the table qualifier from the policy name and ignores ASCII case when matching it against the complete mapped name, including any embedded prefix. It checks each map even during partial validation. The result map and the write maps used for the same object must agree on that property. Give the tenant, creator and editor separate properties.
 
 For example, with `auditCreatedByColumn="docs.created_by"`, mapping `created_by` to `creator` and `CREATED_BY` to `copy` is ambiguous. Remove the duplicate or select the extra value as `creator_copy` and use that exact alias for `copy`. To read `created_by AS author_id`, map `author_id` to `creator` in the result map and `created_by` to `creator` in the write map. Row keys are always literal. Aliases unrelated to a configured policy can still differ only in case. Regenerate the mapper after correcting the mapping.
@@ -262,13 +268,15 @@ Suppose the stations table also has `org_id`, `active` and `deleted_at` columns.
 
 For a static select, the compiler inserts `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword.
 
-With `policyScopeParam`, those fixed filters stay in the template. The method adds the provider's predicate at each call. With `withDeletedParam`, only the soft-delete check becomes optional. For example, passing `true` includes deleted stations while keeping the organisation and activity filters.
+With `policyScopeParam`, the fixed filters stay in the template. Suppose a `PolicyScopeProvider` returns `new SqlPolicyScope('region_id = :region OR public_access = 1', ['region' => 3])`. The method adds `AND (region_id = :region OR public_access = 1)`. Both alternatives must satisfy the organisation, activity and soft-delete filters. Passing `true` for `withDeletedParam` removes only the soft-delete check. Returning `SqlPolicyScope::none()` leaves the other filters in place.
+
+Regenerate mappers that use `policyScopeParam`. When you [target one database](cli.md#targeting-one-database), the method uses its dialect for the provider's predicate and all subsequent changes to the query. In `auto`, the method uses the client's dialect even when the template itself is portable. This matters for SQLite bracketed identifiers and PostgreSQL escape strings continued across lines.
 
 For dynamic SQL or a text substitution, the compiler combines the fixed conditions and groups alternatives joined by `OR`. Once the method has assembled the SQL, it locates the outer `WHERE` and inserts the prepared predicate in one pass. It then applies any optional filters.
 
-Pass a comment-free predicate to `SqlPolicyScope`. A scope can run on any connection, so `--note` and `#` outside quoted text count as possible comments. For `textSubstitution="raw"`, use trusted SQL only. Set `ProviderCapabilities::$dialect` on custom clients or compile for a fixed target. If the dialect is unknown and providers disagree on where a quote or comment ends, the generated method stops before sending a query that needs a filter.
+Pass a comment-free predicate to `SqlPolicyScope`. A scope can run on any connection, so `--note` and `#` outside quoted text count as possible comments. For `textSubstitution="raw"`, use trusted SQL only. A custom client without dialect information can use portable predicates. If the supported dialects disagree on quote or comment boundaries, the method stops before sending the query. Have the client implement `ProviderCapabilitiesProvider` and supply `ProviderCapabilities::$dialect`, or rebuild with the appropriate target, for example `--dialect pg`.
 
-A provider can return `new SqlPolicyScope('region_id = :region', [':region' => 3])`. The scope strips one optional leading colon and checks [binding names](runtime.md#pdo-settings-and-bindings). A predicate may refer to a value the method already binds. Omit that key from the scope. Supplying `orgId` or `:orgId` would conflict with the tenant input, even if one value were `null`. The key `::orgId` is invalid. Embedded queries have their own bindings and receive a distinct prefix.
+In the example above, you can also pass `[':region' => 3]`. The scope strips one optional leading colon and checks [binding names](runtime.md#pdo-settings-and-bindings). A predicate may refer to a value the method already binds. Omit that key from the scope. Supplying `orgId` or `:orgId` would conflict with the tenant input, even if one value were `null`. The key `::orgId` is invalid. Embedded queries have their own bindings and receive a distinct prefix.
 
 Supply one boolean expression to `SqlPolicyScope` or `Query::where()`. A top-level `UNION`, `INTERSECT` or `EXCEPT` is invalid in a predicate. A parenthesized subquery such as `id IN (SELECT id FROM a UNION SELECT id FROM b)` is valid.
 
@@ -519,6 +527,55 @@ Regenerate criteria and pagination classes together when upgrading. Custom SQL m
 
 A collection select returns all rows even if its return type is `mixed`. Prefer `array` or `iterable`. For a `bool` argument, the loader accepts booleans, `0`, `1`, `"0"` and `"1"`. A flat batch select preserves repeated rows, including duplicates from a SQL join. Use `DISTINCT` for unique rows. A map with nested relations groups rows by child ID.
 
+### Batch a collection select
+
+For each `<collection select="…" batch="true">` choose exactly one of the two forms below, even without a cache. The compiler reports an ambiguous batch before generating PHP. To keep a single-owner method only, remove `batch`, `selectBatchId` and any unused batch options. That method runs once per distinct eligible key on the path. Associations and collections assembled from a join keep their existing rules.
+
+**Use positions for general comparisons.** Suppose `offers(string $code, float $rate)` returns offers ordered by ID. Under a case-insensitive collation both `APR` and `apr` can match the same offer. Have `offersByKeys(array $keys)` return it once for each matching input.
+
+```xml
+<collection property="offers" column="{code=code,rate=rate}" select="offers"
+            selectBatchId="offersByKeys" batch="true" batchPositionColumn="list_pos"
+            batchChunk="40"/>
+
+<select id="offers" resultMap="Offer">
+  SELECT id, code, rate FROM offers
+  WHERE code = #{code} AND rate = #{rate} ORDER BY id
+</select>
+<select id="offersByKeys" resultMap="Offer">
+  <foreach collection="keys" item="key" index="pos" separator=" UNION ALL " empty="error">
+    SELECT #{pos} AS list_pos, id, code, rate FROM offers
+    WHERE code = #{key.code} AND rate = #{key.rate}
+  </foreach>
+  ORDER BY list_pos, id
+</select>
+```
+
+The `foreach` index starts at zero in each chunk of misses. For `[A, B, C, A]` with B cached, the first two positions identify A and C. Every result row must include the position as an integer or a canonical decimal string in range. Reserve the alias for this purpose. The mapper removes it before hydration and rejects missing, malformed and out-of-range values. Check duplicate aliases at the database too, since a driver may merge them. Keep each owner's rows in the same deterministic order and multiplicity as the single call. An incorrect but valid position, a missing branch or a global `LIMIT` can silently change a list.
+
+For one column bind `#{key}` directly. With multiple columns supply a separate `selectBatchId` and bind the named components as above. Both queries must use the same client, visibility and result map. SQL in `#[Select]` works with the same XML relation and `#[ResultMap]`. When only a list method exists, its reference call is the same method with one raw value in the list. No scalar conversion is inferred from `array`.
+
+**Keep an IN query for exact integers.** Use this declaration only when the schema, driver and writes preserve each key as an exact PHP-range integer. Check the storage type and comparison semantics. A PHP `int` can match both `'1'` and `'01'` in a MySQL text column.
+
+```xml
+<collection property="posts" column="user_id" select="postsByUser"
+            batch="true" keyComparison="exactInteger" batchChunk="100"/>
+
+<select id="postsByUser" resultMap="Post">
+  SELECT id, user_id, title FROM posts WHERE user_id IN
+  <foreach collection="ids" item="id" open="(" close=")" separator="," empty="error">
+    #{id}
+  </foreach>
+  ORDER BY user_id, id
+</select>
+```
+
+Map `user_id` on `Post` and return it under that name. The compiler checks a direct scalar or tuple `IN` with one `foreach`, physical columns, a simple projection and optional column ordering. A separate single method must use matching equalities on the same table, projection and relative order. For expressions such as `ABS`, joins, additional filters or mixed types use positions. Untyped inputs must already be integers. Returned key parts can also be canonical decimal strings. A row outside the current chunk fails the read.
+
+`batchChunk` is an upper bound. Positioned reads default to 40 and cap a chunk at 500. The planner also budgets 32,766 placeholders, counting repeated bindings in the SQL loops. The example uses three per pair. Short integer batches use one per component, with no 40-key default. Lower the bound for stricter drivers, long queries, nested loops or expensive plans. For MySQL temporary tables that cannot be reopened, join the table once to a derived list of positions and match each position with its original predicate. Check type coercion before moving values into a derived table.
+
+A shared child ID must have the same projected data for every owner. An exclusive `backref` cannot name two owners. Conflicting arguments for one repeated owner on a path also fail the read. For the cache and write rules see [loading collections](runtime.md#loading-collections).
+
 ### Continue a keyset page
 
 Use non-null columns and a unique final ordering. For example, the [post cursor](../../tests/fixtures/xml/codegen/codegen-pagination-mixed.xml) sorts by `author_id ASC, status DESC, title ASC, id DESC`. To continue, pass the last row's values under the **field names** from the mapping. Here the SQL alias `author` lets you pass the row directly.
@@ -608,6 +665,12 @@ With `--dialect auto`, the compiler considers only the databases that accept the
 
 The XML directive needs one outer `INSERT`. List simple unquoted column names separated by commas. Supply at least one column in `upsertConflict`. Repeated names count once, ignoring case. Keep dynamic nodes, `${...}`, `selectKey`, `keyProperty`, `keyFromParam`, SQLite `INSERT OR ...` and hand-written conflict clauses out of this statement. In a mapper that also uses PHP attributes, put the directive on the XML statement.
 
+### Preserve the creator and creation time
+
+Leave the columns configured by `auditCreatedByColumn` and `auditCreatedAtColumn` out of `upsertUpdate`. The mapper supplies the actor and the database's `CURRENT_TIMESTAMP` for a new row. On conflict, the stored creation values must stay intact. For both `pg` and `mysql`, the compiler rejects a list that would overwrite either value, even without tenant scope. For example, `auditCreatedAtColumn="scoped_tags.created_at"` rules out `CREATED_AT` in the list.
+
+To record the edit, configure `auditUpdatedByColumn="updated_by"` and `auditUpdatedAtColumn="updated_at"` and use `upsertUpdate="note,updated_by,updated_at"`. When upgrading, remove the creation columns from existing lists and regenerate the affected mappers. This change cannot restore previously overwritten values.
+
 ### Protect a tenant on conflict
 
 Suppose `scoped_tags` has a primary key on `(org_id, id)`. A method `put(int $id, string $note, int $org, int $actor): int` can keep the creator and record the last editor.
@@ -690,7 +753,7 @@ Compiler integrations now receive a `SqlTextNode` or `null` from `MapperIr::getG
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
-For each path in `$read->relations?->selects ?? []`, set `$load = $path->load`. A `DirectSelectPlan` reuses the result for repeated owner keys within that path. A `BatchSelectPlan` groups rows by the owner columns and carries the optional `batchChunk`. A `LazyRelationPlan` supplies the proxy and loader. Resolve a method with `$mapping->select($load->selectId)` or, for a batch, `$mapping->select($load->batchSelectId)`. These IDs can be equal. The path keeps its own prefix when two joins share the same load.
+For each path in `$read->relations?->selects ?? []`, set `$load = $path->load`. A `DirectSelectPlan` reuses the result for repeated owner keys within that path. A `BatchSelectPlan` records the effective `batchChunk` and, for collections, `positionColumn` or `exactInteger`. A `LazyRelationPlan` supplies the proxy and loader. Resolve a method with `$mapping->select($load->selectId)` or, for a batch, `$mapping->select($load->batchSelectId)`. These IDs can be equal. The path keeps its own prefix when two joins share the same load.
 
 Read `$mapping->criteria[$id]->canPage` to check whether the generated class offers row bounds. Its `pageTypes` list contains the distinct offset page types accepted by `apply()`, in the order of the selected statements. Keyset pages apply separately.
 

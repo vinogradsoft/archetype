@@ -70,7 +70,7 @@ final readonly class CacheApiRenderer
         return implode("\n\n", [
             $this->method('containsCollection(string $relationId, array $params): bool', $regions === [] ? ['return false;'] : [
                 ...$normalize,
-                'return $key !== null && $this->l2CollectionCacheLoadRows($relationId, $key) !== null;',
+                'return $key !== null && is_array($this->l2CollectionCacheLoadRows($relationId, $key));',
             ]),
             $this->method('evictCollection(string $relationId, array $params): void', $regions === [] ? [] : [
                 ...$normalize,

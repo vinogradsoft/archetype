@@ -16,7 +16,7 @@
       detach="detachProjectByLookup"
       detachBatch="detachProjectsBatch"
       detachBatchParam="items"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="users.projects.detach.lookup"
     />
   </resultMap>

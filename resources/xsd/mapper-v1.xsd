@@ -622,7 +622,7 @@
       </xs:attribute>
       <xs:attribute name="upsertUpdate" type="upsertUpdateType">
         <xs:annotation>
-          <xs:documentation>Columns copied on conflict. Omit or leave empty for DO NOTHING or MySQL self-assignment.</xs:documentation>
+          <xs:documentation>Columns copied on conflict. Exclude the active tenant column and the columns configured by auditCreatedByColumn and auditCreatedAtColumn. Omit or leave empty for DO NOTHING or MySQL self-assignment.</xs:documentation>
         </xs:annotation>
       </xs:attribute>
       <xs:attribute name="returning" type="returningType"/>
@@ -788,6 +788,19 @@
       <xs:attributeGroup ref="relation"/>
       <xs:attributeGroup ref="rowCache"/>
       <xs:attribute name="collectionClass" type="classReferenceType"/>
+      <xs:attribute name="batchPositionColumn" type="identifierTokenType">
+        <xs:annotation>
+          <xs:documentation>Zero-based position of the input argument within this chunk. Return a row for each match.</xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="keyComparison">
+        <xs:annotation>
+          <xs:documentation>Confirm exact integer equality for every physical key column. The compiler checks SQL structure.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleType>
+          <xs:restriction base="xs:token"><xs:enumeration value="exactInteger"/></xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
       <xs:attribute name="orphanRemoval" type="boolTextType"/>
       <xs:attribute name="orphanRemovalByOwner" type="identifierTokenType"/>
       <xs:attribute name="insertBatch" type="identifierTokenType"/>

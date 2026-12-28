@@ -86,8 +86,8 @@ final class TransactionHookExecutorTest extends TestCase
         $first = $this->createMock(TransactionExecutor::class);
         $first->expects(self::never())->method('beginTransaction');
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('http');
-        (new CompositeTransactionManager('db', [$first, new NoopTransactionExecutor('http')]))->beginTransaction();
+        $this->expectExceptionMessage('Transactions are not supported by reports');
+        (new CompositeTransactionManager('db', [$first, new NoopTransactionExecutor('reports')]))->beginTransaction();
     }
 
     public function testCompositeCannotClaimAnEmptyTransaction(): void

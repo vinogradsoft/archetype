@@ -15,6 +15,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
@@ -68,7 +69,7 @@ final class CodegenCollectionCacheWriteMapObjectWhereRuntimeTest extends TestCas
         $writer = $registry::create($clients, new SessionContext(), $cache);
         $region = $cache->getCollectionRegion('posts.comments.write-map-object-where');
         // containsCollection() deliberately bypasses cache reads in an open transaction.
-        $contains = static fn(int $id) => $region->get(md5(Post::class . "::comments\0" . serialize(['postId' => $id]))) !== null;
+        $contains = static fn(int $id) => $region->get(CollectionCacheFixture::key(Post::class . '::comments', ['postId' => $id])) !== null;
         self::assertSame([true, true, true], array_map($contains, [1, 2, 3]));
         $calls = [];
         $db->setLogger(static function (string $kind, string $sql, ?array $params) use (&$calls): void {

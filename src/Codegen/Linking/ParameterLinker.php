@@ -32,6 +32,11 @@ final class ParameterLinker
                 $this->reference($path, 'selectKey placeholder');
             }
         }
+        // A manually assembled draft can declare a filter without listing its paths in the SQL inputs.
+        $read = $statement->select ?? $key?->scope;
+        foreach ($read->globalFilterParams ?? [] as $path) {
+            $this->reference($path, 'globalFilter');
+        }
         foreach ($statement->inputs->testParams as $path) {
             $this->reference($path, 'test expression');
         }

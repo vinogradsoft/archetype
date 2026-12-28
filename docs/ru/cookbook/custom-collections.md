@@ -49,7 +49,7 @@ public PostList $posts;
 
 ```xml
 <collection property="posts" select="postsByAuthor"
-            column="user_id" batch="true" batchChunk="100"
+            column="user_id" batch="true" keyComparison="exactInteger" batchChunk="100"
             collectionClass="App\Feed\PostList"/>
 ```
 

@@ -23,6 +23,12 @@ final readonly class SqlPlanRenderer
             $lines[] = "{$context->syntax} = {$context->client} instanceof \\Archetype\\Database\\ProviderCapabilitiesProvider"
                 . " ? {$context->client}->providerCapabilities()->lexerMode : 'portable';";
         }
+        if ($plan->requiresClientDialect) {
+            $lines[] = "if ({$context->syntax} === 'portable') {";
+            $lines[] = "    throw new \\RuntimeException(\"The SQL template for '{$statement->id}' requires a known dialect. "
+                . "Set the client dialect or compile with --dialect.\");";
+            $lines[] = '}';
+        }
         $columns = $statement instanceof CompiledDml && $statement->trackedBulk !== null
             ? $this->renderBulkSnapshot($statement, $plan, $context, $lines) : [];
         if ($plan->alternatives === []) {

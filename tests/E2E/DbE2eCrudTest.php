@@ -1199,6 +1199,10 @@ XML;
         $writer = CacheProbe\CacheProbeRegistry::create($clients, new SessionContext(), $cache);
         self::assertSame('pg', $reader->pgLabel(1));
         self::assertSame('my', $reader->myLabel(1));
+        [$region] = $reader->queryCacheRegions();
+        $revisions = $cache->getQueryRevisions();
+        $original = $revisions->current($region);
+        self::assertNotNull($original);
 
         $pg = $clients->get('pg')->getTransactionManager();
         $my = $clients->get('my')->getTransactionManager();
@@ -1217,8 +1221,11 @@ XML;
             $my->commit();
             self::assertSame(2, $log->summary()['puts']);
             $my->commit();
+            // Both clients use this region. PostgreSQL still holds its reservation.
+            self::assertNull($revisions->current($region));
             self::assertSame('my-committed', $reader->myLabel(1));
             self::assertSame('pg-pending', $reader->pgLabel(1));
+            self::assertSame(2, $log->summary()['puts']);
         } finally {
             foreach ([$my, $pg] as $tx) {
                 while ($tx->getLevel() > 0) {
@@ -1226,7 +1233,13 @@ XML;
                 }
             }
         }
+        $current = $revisions->current($region);
+        self::assertNotNull($current);
+        self::assertNotSame($original, $current);
         self::assertSame('pg', $reader->pgLabel(1));
+        self::assertSame('my-committed', $reader->myLabel(1));
+        self::assertSame(4, $log->summary()['puts']);
+        self::assertSame(0, $log->summary()['hits']);
         self::assertSame('my-committed', $reader->myLabel(1));
         self::assertSame(1, $log->summary()['hits']);
         $writer->renamePg('pg-committed');

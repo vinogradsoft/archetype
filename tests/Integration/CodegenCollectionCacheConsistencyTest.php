@@ -23,7 +23,9 @@ final class CodegenCollectionCacheConsistencyTest extends TestCase
 {
     use SqliteCacheFixture;
 
+    private string $path;
     private object $observer;
+    private int $observerReads = 0;
     /** @var list<array{string, string, array|null}> */
     private array $sql = [];
 
@@ -62,19 +64,29 @@ XML,
 
     protected function setUp(): void
     {
-        $this->setUpCache();
+        $this->path = tempnam(sys_get_temp_dir(), 'archetype-collections-');
+        $access = new SqliteAccess([], 'sqlite:' . $this->path);
+        $this->setUpCache($access);
         $this->db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
         $this->db->update('CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER CHECK (post_id < 4), body TEXT)');
         $this->db->insert("INSERT INTO posts VALUES (1, 7, 'one'), (2, 7, 'two'), (3, 7, 'three')");
         $this->db->insert("INSERT INTO comments VALUES (10, 1, 'first'), (20, 2, 'second'), (30, 3, 'third')");
-        // A collection read in the writer's transaction always bypasses L2. This
-        // separate connection has no tables, so it can only read the warm regions.
+        // The observer can read committed rows while the writer holds the query region.
         $clients = new ClientRegistry();
-        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        $clients->register('default', fn() => new PdoClient($access, function (string $kind): void {
+            if ($kind === 'select') {
+                ++$this->observerReads;
+            }
+        }));
         $this->observer = CollectionSyncRegistry::create($clients, new SessionContext(), $this->cache);
         $this->db->setLogger(function (string $kind, string $sql, ?array $params): void {
             $this->sql[] = [$kind, preg_replace('/\s+/', ' ', trim($sql)), $params];
         });
+    }
+
+    protected function tearDown(): void
+    {
+        unlink($this->path);
     }
 
     private function session(): object
@@ -91,7 +103,10 @@ XML,
         }
     }
 
-    /** @dataProvider outcomes */
+    /**
+     * @group security
+     * @dataProvider outcomes
+     */
     public function testSameMoveWithAllRegionsAndManagedState(bool $graph, string $outcome): void
     {
         $warm = $this->session();
@@ -115,7 +130,7 @@ XML,
             'update', 'UPDATE comments SET post_id = :comment__postId WHERE id = :comment__id',
             ['comment__postId' => 2, 'comment__id' => 10],
         ]], $this->sql);
-        $this->assertState($writer, $first, 2, $stamp);
+        $this->assertState($writer, $first, 2, null);
         self::assertSame([2, 2, 3], array_column($writer->owners(), 'post_id'));
         self::assertSame(['update', 'select'], array_column($this->sql, 0));
 
@@ -126,14 +141,14 @@ XML,
             } catch (\PDOException $error) {
                 self::assertStringContainsString('CHECK', $error->getMessage());
             }
-            $this->assertState($writer, $first, 2, $stamp);
+            $this->assertState($writer, $first, 2, null);
             self::assertSame($second, $writer->sessionContext()->identityMap->get(Comment::class, '20'));
             self::assertSame(2, $writer->sessionContext()->snapshotMap->get(Comment::class, '20')['postId']);
         }
 
         $release = $outcome === 'commit' || $outcome === 'outer rollback';
         self::assertTrue($release ? $tx->commit() : $tx->rollBack());
-        $this->assertState($writer, $first, $release ? 2 : 1, $stamp);
+        $this->assertState($writer, $first, $release ? 2 : 1, $release ? null : $stamp);
         $this->sql = [];
         self::assertTrue($outcome === 'outer rollback' ? $tx->rollBack() : $tx->commit());
         $commit = $outcome === 'commit';
@@ -219,7 +234,7 @@ XML,
         object $writer,
         Comment $first,
         int $owner,
-        string $stamp,
+        ?string $stamp,
         bool $committed = false,
         bool $graph = false,
     ): void {
@@ -231,10 +246,16 @@ XML,
         foreach ([1, 2, 3] as $id) {
             self::assertSame(!$committed || $id === 3, $this->observer->containsCollection(Post::class . '::comments', ['postId' => $id]));
         }
-        if (!$committed) {
+        $revision = $this->cache->getQueryRevisions()->current('comments.owners');
+        if ($committed) {
+            self::assertNotNull($revision);
+            self::assertNotSame($stamp, $revision);
+        } else {
+            self::assertSame($stamp, $revision);
+            $before = $this->observerReads;
             self::assertSame([1, 2, 3], array_column($this->observer->owners(), 'post_id'));
+            self::assertSame($before + (int)($stamp === null), $this->observerReads);
         }
-        self::assertSame(!$committed, $stamp === $this->cache->getQueryRevisions()->current('comments.owners'));
         self::assertSame($committed ? 2 : 0, $this->logger->regionSummary('posts.comments.graph-fields')['evictions']);
     }
 

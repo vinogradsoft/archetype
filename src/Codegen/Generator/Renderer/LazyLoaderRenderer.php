@@ -42,14 +42,31 @@ final class LazyLoaderRenderer
         $lines = $this->identityMapRenderer->renderReadTransaction($statement, $tx);
         $lines[] = $scope->local('__scope') . ' = ' . $this->identityMapRenderer->readScope($tx) . ';';
         if ($plan->collection !== null) {
+            $args = '$params';
+            $convert = [];
+            foreach ($plan->argumentTypes as $name => $type) {
+                if ($type !== 'string') {
+                    continue;
+                }
+                $args = $scope->local('__arguments');
+                $index = var_export($name, true);
+                $convert[] = "{$args}[{$index}] = (string)\$params[{$index}];";
+            }
+            if ($convert !== []) {
+                $lines[] = "{$args} = \$params;";
+                array_push($lines, ...$convert);
+            }
             if ($plan->cacheId !== null) {
                 $relations = new RelationSelectRenderer($this->context, $this->identityMapRenderer, $scope);
+                $key = $scope->local('__relCacheKey');
+                $literal = var_export($plan->cacheId, true);
+                $lines[] = "{$key} = \\Archetype\\Cache\\CollectionCacheKey::encode({$literal}, \$params);";
                 array_push($lines, ...$relations->renderCachedCollectionSelectLoad(
                     $plan->cacheId,
-                    $statement, '...$params', '$params', '$items', 0,
+                    $statement, '...' . $args, $key, '$items', 0,
                 ));
             } else {
-                $lines[] = "\$items = \$this->{$methodName}(...\$params);";
+                $lines[] = "\$items = \$this->{$methodName}(...{$args});";
                 if ($statement->options->stream) {
                     $lines[] = '$items = iterator_to_array($items, false);';
                 }
@@ -57,7 +74,7 @@ final class LazyLoaderRenderer
             if ($backref !== null) {
                 $lines[] = 'if ($parent !== null) {';
                 $lines[] = '    foreach ($items as $item) {';
-                array_push($lines, ...$assignments->renderAssignment('$item', $backref, '$parent', 8, lazyLoad: true));
+                array_push($lines, ...$assignments->renderAssignment('$item', $backref, '$parent', 8, lazyLoad: true, exclusive: true));
                 $lines[] = '    }';
                 $lines[] = '}';
             }
@@ -77,6 +94,9 @@ final class LazyLoaderRenderer
         }
 
         $lines[] = $this->identityMapRenderer->scopeCheck($scope, $statement->sql->lock !== null);
+        if (isset($relations, $key) && $plan->cacheId !== null) {
+            array_push($lines, ...$relations->publish($plan->cacheId, $key, 0));
+        }
         // A proxy can have been assigned long before the transaction that first reads it.
         $lines[] = "if ({$tx} instanceof \\Archetype\\Database\\TransactionHookExecutor) {";
         $lines[] = "    {$tx}->addAfterRollbackCallback(fn() => \$obj->__lazyInit(\$this, \$params, \$parent));";

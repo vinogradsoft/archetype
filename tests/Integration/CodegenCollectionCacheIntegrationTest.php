@@ -53,7 +53,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $findPostsBlock = $mapper->publicMethod('findPostsByUser');
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\'',
+            '\\Archetype\\Cache\\CollectionCacheKey::encode(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\'',
             $findPostsBlock
         );
         $this->assertStringContainsString('$this->l2CollectionCacheLoadRows(', $findPostsBlock);
@@ -167,7 +167,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $lazyBlock = $mapper->publicMethod('loadComments');
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Post\\\\ExampleLazyCollectionCache\\\\Post::comments\'',
+            '\\Archetype\\Cache\\CollectionCacheKey::encode(\'Archetype\\\\Codegen\\\\Post\\\\ExampleLazyCollectionCache\\\\Post::comments\'',
             $lazyBlock
         );
         $this->assertStringContainsString('$this->l2CollectionCacheLoadRows(', $lazyBlock);
@@ -195,7 +195,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $findPostsBlock = $mapper->publicMethod('findPostsByUser');
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\'',
+            '\\Archetype\\Cache\\CollectionCacheKey::encode(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\'',
             $findPostsBlock
         );
         $this->assertStringContainsString('$this->l2CollectionCacheLoadRows(', $findPostsBlock);
@@ -958,6 +958,17 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $detachBlock);
     }
 
+    private static function assertProjectBatchKey(string $block, string $example, string $argument): void
+    {
+        $relation = var_export("Archetype\\Codegen\\Relations\\{$example}\\User::projects", true);
+        self::assertStringContainsString(
+            "\$__colCacheBatchResolvedKey1 = {$argument} !== null"
+            . " ? (\$this->l2CollectionCacheKey({$relation}, ['userId' => {$argument}])"
+            . ' ?? \Archetype\Cache\CollectionCacheKey::EVICT_REGION) : null;',
+            $block,
+        );
+    }
+
     public function testDirectDetachBatchStatementUsesTargetLookupPerItem(): void
     {
         $compiler = new MappingCompiler();
@@ -980,7 +991,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $detachBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = $__targetLookupRow1[\'user_id\'] ?? null;', $detachBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $detachBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetLookupArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleDetachLookupCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetLookupArg1_0]) : null;', $detachBatchBlock);
+        self::assertProjectBatchKey($detachBatchBlock, 'ExampleDetachLookupCache', '$__colCacheBatchTargetLookupArg1_0');
         $this->assertStringContainsString('foreach ($__colCacheBatchKeys1 as $__colCacheBatchResolvedKey1) {', $detachBatchBlock);
         $this->assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleDetachLookupCache\\\\User::projects\', $__colCacheBatchResolvedKey1);',
@@ -1010,7 +1021,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $deleteBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = $__targetLookupRow1[\'user_id\'] ?? null;', $deleteBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $deleteBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetLookupArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleDeleteBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetLookupArg1_0]) : null;', $deleteBatchBlock);
+        self::assertProjectBatchKey($deleteBatchBlock, 'ExampleDeleteBatchCache', '$__colCacheBatchTargetLookupArg1_0');
         $this->assertStringContainsString('foreach ($__colCacheBatchKeys1 as $__colCacheBatchResolvedKey1) {', $deleteBatchBlock);
         $this->assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleDeleteBatchCache\\\\User::projects\', $__colCacheBatchResolvedKey1);',
@@ -1044,8 +1055,8 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = $__targetLookupRow1[\'user_id\'] ?? null;', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $updateBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetArg1_0]) : null;', $updateBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetLookupArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetLookupArg1_0]) : null;', $updateBatchBlock);
+        self::assertProjectBatchKey($updateBatchBlock, 'ExampleUpdateBatchCache', '$__colCacheBatchTargetArg1_0');
+        self::assertProjectBatchKey($updateBatchBlock, 'ExampleUpdateBatchCache', '$__colCacheBatchTargetLookupArg1_0');
         self::assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheBatchResolvedKey1);',
             $updateBatchBlock
@@ -1076,7 +1087,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$this->dataAccess->insertProjectsBatch($__colCacheBatchItems1)', $insertBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\PropertyAccessHelper::readDeclared($__colCacheBatchItem1, \'userId\');', $insertBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $insertBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleInsertBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetArg1_0]) : null;', $insertBatchBlock);
+        self::assertProjectBatchKey($insertBatchBlock, 'ExampleInsertBatchCache', '$__colCacheBatchTargetArg1_0');
         $this->assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleInsertBatchCache\\\\User::projects\', $__colCacheBatchResolvedKey1);',
             $insertBatchBlock
@@ -1138,9 +1149,11 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $findPostsBlock = $mapper->publicMethod('findPostsByUser');
         $this->assertStringContainsString('unset($__relKeys1[$__owner]);', $findPostsBlock);
         $this->assertStringContainsString('$this->l2CollectionCacheLoadRows(\'Archetype\\\\Codegen\\\\Post\\\\ExampleBatchCollectionCache\\\\Post::comments\'', $findPostsBlock);
-        $this->assertStringContainsString('$this->dataAccess->findCommentsByPosts($__chunk)', $findPostsBlock);
+        $this->assertStringContainsString('\\Archetype\\Cache\\CollectionBatch::integers(', $findPostsBlock);
+        $this->assertStringContainsString('$__relKeys1, 32766, [\'post_id\'],', $findPostsBlock);
+        $this->assertStringContainsString('$this->dataAccess->findCommentsByPosts(array_column($__chunk, \'postId\'))', $findPostsBlock);
         $this->assertStringContainsString('$this->l2CollectionCacheStoreRows(\'Archetype\\\\Codegen\\\\Post\\\\ExampleBatchCollectionCache\\\\Post::comments\'', $findPostsBlock);
-        $this->assertStringContainsString('$__row[\'post_id\']', $findPostsBlock);
+        $this->assertStringContainsString('as $__owner => $__row', $findPostsBlock);
         $this->assertStringContainsString('$__storeRows[$__owner][] = $__row;', $findPostsBlock);
     }
 }

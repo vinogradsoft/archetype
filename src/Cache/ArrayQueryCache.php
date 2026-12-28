@@ -10,12 +10,16 @@ final class ArrayQueryCache implements QueryRevisions
     private array $regions = [];
     /** @var array<array-key, string> */
     private array $revisions;
+    /** @var array<array-key, int> */
+    private array $pending;
 
     public function __construct(private readonly ArrayCacheStore $store, private readonly string $namespace)
     {
         $name = RegionKeySpace::requireNamespace($namespace);
         $store->queryRevisions[$name] ??= [];
         $this->revisions = &$store->queryRevisions[$name];
+        $store->pendingQueryInvalidations[$name] ??= [];
+        $this->pending = &$store->pendingQueryInvalidations[$name];
     }
 
     public function region(string $name): ArrayRegion
@@ -24,24 +28,37 @@ final class ArrayQueryCache implements QueryRevisions
     }
 
     #[\Override]
-    public function current(string $region): string
+    public function current(string $region): ?string
     {
-        if (isset($this->revisions[$region])) {
+        if ($this->pending === [] && isset($this->revisions[$region])) {
             return $this->revisions[$region];
         }
-        return $this->revisions[RegionKeySpace::requireName($region)] ??= $this->store->newQueryRevision();
+        $region = RegionKeySpace::requireName($region);
+        if (isset($this->pending[$region])) {
+            return null;
+        }
+        return $this->revisions[$region] ??= $this->store->newQueryRevision();
     }
 
     #[\Override]
     public function beginInvalidation(string $region): \Closure
     {
         $region = RegionKeySpace::requireName($region);
-        return function (bool $committed) use ($region): void {
-            if ($committed) {
-                unset($this->revisions[$region]);
-                // Array entries expire only when read. The worker may never request an old key again.
-                $this->region($region)->evictAll();
+        $this->pending[$region] = ($this->pending[$region] ?? 0) + 1;
+        $reservation = new ArrayQueryInvalidation(function (bool $committed) use ($region): void {
+            try {
+                // A rollback must never restore a revision discarded by another writer.
+                if ($committed) {
+                    unset($this->revisions[$region]);
+                    // Array entries expire only when read. The worker may never request an old key again.
+                    $this->region($region)->evictAll();
+                }
+            } finally {
+                if (--$this->pending[$region] === 0) {
+                    unset($this->pending[$region]);
+                }
             }
-        };
+        });
+        return $reservation->finish(...);
     }
 }

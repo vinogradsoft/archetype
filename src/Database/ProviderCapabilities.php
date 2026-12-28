@@ -19,7 +19,7 @@ final class ProviderCapabilities
     public const string FEATURE_STREAM = 'stream';
     public const string FEATURE_BULK = 'bulk';
 
-    /** Derived once per client. Generated statements only read it when SQL variants differ. */
+    /** Derived once per client for SQL variant selection and runtime composition. */
     public readonly string $lexerMode;
 
     public function __construct(

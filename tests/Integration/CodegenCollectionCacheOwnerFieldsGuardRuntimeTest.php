@@ -32,10 +32,10 @@ final class CodegenCollectionCacheOwnerFieldsGuardRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $currentKey = self::collectionKey(['postSlug' => 'alpha']);
+        $currentKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($currentKey, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['postSlug' => 'gamma']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'gamma']);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -59,7 +59,7 @@ final class CodegenCollectionCacheOwnerFieldsGuardRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $currentKey = self::collectionKey(['postSlug' => 'alpha']);
+        $currentKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($currentKey, $collectionRegion->items());
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -89,10 +89,10 @@ final class CodegenCollectionCacheOwnerFieldsGuardRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $currentKey = self::collectionKey(['postSlug' => 'alpha']);
+        $currentKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($currentKey, $collectionRegion->items());
 
-        $otherKey = self::collectionKey(['postSlug' => 'gamma']);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'gamma']);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -116,7 +116,7 @@ final class CodegenCollectionCacheOwnerFieldsGuardRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $currentKey = self::collectionKey(['postSlug' => 'alpha']);
+        $currentKey = CollectionCacheFixture::key(self::RELATION_ID, ['postSlug' => 'alpha']);
         self::assertArrayHasKey($currentKey, $collectionRegion->items());
 
         $mapper = $this->createMapper($client, $collectionRegion);
@@ -146,11 +146,6 @@ final class CodegenCollectionCacheOwnerFieldsGuardRuntimeTest extends TestCase
             \Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\ExampleOwnerDynamicGuardedCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

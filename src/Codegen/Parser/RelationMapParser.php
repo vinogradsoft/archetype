@@ -28,6 +28,8 @@ final readonly class RelationMapParser
             'selectBatchId',
             'batchParam',
             'batchChunk',
+            'batchPositionColumn',
+            'keyComparison',
             'insertBatch',
             'insertBatchParam',
             'deleteBatch',
@@ -70,6 +72,8 @@ final readonly class RelationMapParser
         $column = $this->readOptionalAttribute($node, 'column');
         $selectBatchId = $this->readOptionalNonEmptyAttribute($node, 'selectBatchId');
         $batchParam = $this->readOptionalNonEmptyAttribute($node, 'batchParam');
+        $position = $this->readOptionalNonEmptyAttribute($node, 'batchPositionColumn');
+        $comparison = $this->readOptionalNonEmptyAttribute($node, 'keyComparison');
         $batchChunk = $this->parsePositiveIntAttribute($node, 'batchChunk');
         $insertBatchId = $this->readOptionalNonEmptyAttribute($node, 'insertBatch');
         $insertBatchParam = $this->readOptionalNonEmptyAttribute($node, 'insertBatchParam');
@@ -96,6 +100,7 @@ final readonly class RelationMapParser
             ?? RelationMapIr::INSERT_ORDER_AFTER;
         foreach ([
             'batchParam' => $batchParam,
+            'batchPositionColumn' => $position,
             'insertBatchParam' => $insertBatchParam,
             'deleteBatchParam' => $deleteBatchParam,
             'updateBatchParam' => $updateBatchParam,
@@ -129,6 +134,17 @@ final readonly class RelationMapParser
             $cacheRegion = $ownerMap->getType() . '.' . $property;
         }
 
+        if ($position !== null || $comparison !== null) {
+            if ($kind !== RelationMapIr::KIND_COLLECTION || $selectId === null) {
+                throw new MappingException('batchPositionColumn and keyComparison require a collection with select');
+            }
+            if ($comparison !== null && $comparison !== 'exactInteger') {
+                throw new MappingException('keyComparison must be exactInteger');
+            }
+            if ($position !== null && (!$selectBatch || $comparison !== null)) {
+                throw new MappingException('batchPositionColumn requires batch="true" and excludes keyComparison');
+            }
+        }
         $relation = new RelationMapIr(
             kind: $kind,
             property: $property,
@@ -162,6 +178,8 @@ final readonly class RelationMapParser
             updateBatchId: $updateBatchId,
             updateBatchParam: $updateBatchParam,
             batchChunk: $batchChunk,
+            batchPositionColumn: $position,
+            exactInteger: $comparison !== null,
             cacheUsage: $cacheUsage,
             cacheRegion: $cacheRegion
         );

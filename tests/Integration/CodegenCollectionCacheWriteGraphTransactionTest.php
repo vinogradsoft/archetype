@@ -737,7 +737,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertTrue($mapper->containsCollection(Post::class . '::comments', ['postId' => 2]));
     }
 
-    public function testGraphInsertEvictsTheAssignedKeyOnceAtCommit(): void
+    public function testGraphInsertEvictsAnUnprovenJoinOnceAtCommit(): void
     {
         $this->db->update('CREATE TABLE users (id INTEGER PRIMARY KEY)');
         $mapper = ExampleLinkCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
@@ -747,8 +747,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $tx->beginTransaction();
         $mapper->insertGraph($user);
         self::assertSame(0, $this->logger->summary()['evictions']);
+        self::assertSame(0, $this->logger->summary()['regionEvictions']);
         self::assertTrue($tx->commit());
-        self::assertSame(1, $this->logger->regionSummary('users.projects')['evictions']);
+        self::assertSame(1, $this->logger->regionSummary('users.projects')['regionEvictions']);
     }
 
     public function testGraphInsertSchedulesTheGeneratedKeyAfterAssignment(): void
@@ -762,7 +763,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
   <resultMap id="Post" type="Archetype\Codegen\Post\ExampleNestedCache\Post" idStrategy="generated" insert="insertPost">
     <id property="id" column="post_id"/>
     <result property="title" column="title"/>
-    <collection property="comments" select="comments" column="post_id" cacheUsage="read_only" cacheRegion="posts.comments"/>
+    <collection property="comments" select="comments" column="post_id" keyComparison="exactInteger" cacheUsage="read_only" cacheRegion="posts.comments"/>
   </resultMap>
   <select id="comments" resultMap="Comment">SELECT id, post_id FROM comments WHERE post_id = #{postId}</select>
   <insert id="insertPost">INSERT INTO posts (title) VALUES (#{post.title})</insert>

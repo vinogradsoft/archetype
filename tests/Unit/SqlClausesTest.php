@@ -12,6 +12,40 @@ use PHPUnit\Framework\TestCase;
 final class SqlClausesTest extends TestCase
 {
     /** @group security */
+    public function testMySqlPolicyQuotesOnlyDependOnEscapesOfTheMatchingDelimiter(): void
+    {
+        $sql = <<<'SQL'
+            SELECT 'ab''c', 'a\"b', "a\'b", `column\'`, `other\"`, :id
+            /* 'ab\'c' */ -- "ab\"c"
+            FROM items # 'ab\'c'
+            WHERE id = :id
+            SQL;
+        SqlBoundaries::assertMySqlPolicyQuotes($sql, 'read');
+        self::assertSame(strpos($sql, 'WHERE'), SqlBoundaries::clausePositions($sql, 'mysql')['where']);
+        foreach (["'", '"'] as $quote) {
+            for ($count = 1; $count <= 6; ++$count) {
+                $prefix = 'SELECT #{id}, ';
+                $sql = $prefix . $quote . 'ab' . str_repeat('\\', $count) . $quote;
+                if ($count % 2 === 0) {
+                    SqlBoundaries::assertMySqlPolicyQuotes($sql, 'read', template: true);
+                    continue;
+                }
+                $sql .= 'c' . $quote;
+                // In finished SQL, a hash starts a comment even when followed by a brace.
+                SqlBoundaries::assertMySqlPolicyQuotes($sql, 'read');
+                try {
+                    SqlBoundaries::assertMySqlPolicyQuotes($sql, 'read', template: true);
+                } catch (\RuntimeException $error) {
+                    self::assertStringContainsString('byte ' . strlen($prefix), $error->getMessage());
+                    self::assertStringContainsString('sql_mode', $error->getMessage());
+                    continue;
+                }
+                self::fail("Missed a delimiter after {$count} backslashes");
+            }
+        }
+    }
+
+    /** @group security */
     public function testAppendedPredicateCannotStartAnotherSetBranch(): void
     {
         $source = 'SELECT id FROM samples';

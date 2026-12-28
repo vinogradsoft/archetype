@@ -123,14 +123,15 @@ XML;
           <embeddableMap id="Money" type="Test\Integration\ItemPrice" constructor="auto" nullIfAll="true" readAccess="getter">
             <result property="amount" column="amount"/>
           </embeddableMap>
-          <resultMap id="Item" type="Test\Integration\PricedItem" readAccess="getter" update="reprice">
+          <resultMap id="Item" type="Test\Integration\PricedItem" readAccess="getter" update="reprice"
+                     cacheUsage="read_write" cacheRegion="priced.items">
             <id property="id" column="id" readAccess="reflection"/>
             <result property="name" column="name" readAccess="reflection"/>
             <embeddable property="price" map="Money" columnPrefix="shown_"/>
           </resultMap>
           <resultMap id="Band" type="Test\Integration\PriceBand">
             <id property="id" column="price_amount"/>
-            <collection property="items" select="items" column="{amount=price_amount}" cacheUsage="read_only" cacheRegion="priced"/>
+            <collection property="items" select="items" column="{amount=price_amount}" keyComparison="exactInteger" cacheUsage="read_only" cacheRegion="priced"/>
           </resultMap>
           <writeMap id="Changes" type="Test\Integration\PricedItem">
             <field property="id" column="id" write="insert"/>
@@ -220,9 +221,8 @@ XML;
         $reader = Pricing\PricingRegistry::create($clients, new SessionContext(), $cache);
         $ids = static fn(PriceBand $band): array => array_column($band->items, 'id');
         self::assertSame([[1], [3], [4]], array_map($ids, $reader->bands()));
-        $region = $cache->getCollectionRegion('priced');
         $contains = static fn(int $amount): bool =>
-            $region->get(md5(PriceBand::class . "::items\0" . serialize(['amount' => $amount]))) !== null;
+            $reader->containsCollection(PriceBand::class . '::items', ['amount' => $amount]);
         self::assertSame([true, true, true], array_map($contains, [34, 77, 99]));
 
         $session = new SessionContext();
@@ -270,6 +270,10 @@ XML;
             ['update', 'UPDATE products SET price_amount = :price_amount WHERE id = :id', ['price_amount' => 77, 'id' => 1]],
         ], $calls);
         self::assertSame($original + ['price_amount' => 77], $db->select('SELECT * FROM products WHERE id = 1')[0]);
+        $calls = [];
+        $fresh = Pricing\PricingRegistry::create($clients, new SessionContext(), $cache);
+        self::assertSame([[], [1, 3], [4]], array_map($ids, $fresh->bands()));
+        self::assertSame([['amount' => 34], ['amount' => 77]], array_column(array_slice($calls, 1), 2));
     }
 }
 

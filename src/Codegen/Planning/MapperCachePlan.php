@@ -29,6 +29,8 @@ final readonly class MapperCachePlan
     /** @var list<string> */
     public array $queryRegions;
     public CollectionCacheReadPlan $collectionReads;
+    /** @var array<string, array<string, true>> Relations needing region eviction by write side. */
+    public array $evictCollectionRegions;
 
     public function __construct(LinkedMapping $linked, CollectionCachePlan $collections)
     {
@@ -37,6 +39,20 @@ final readonly class MapperCachePlan
         $this->collectionReads = new CollectionCacheReadPlan($collections, $this->entities);
         $this->entityRegions = self::regions($this->entities);
         $this->collectionRegions = self::regions($this->collectionReads->config);
+        $regions = [];
+        foreach ($collections->relations as $id => $relation) {
+            // An owner edit changes its own lookup. A member write can affect other
+            // addresses too, unless SQL and storage guarantee a single matching tuple.
+            $types = $relation['paramTypes'];
+            $unknown = count($types) !== count($relation['paramOrder']);
+            if ($relation['targetKeyColumns'] === null || $unknown || array_diff($types, ['int', 'string']) !== []) {
+                $regions[CrudSide::OWNER->value][$id] = true;
+            }
+            if (!$relation['exactInteger'] || $unknown) {
+                $regions[CrudSide::TARGET->value][$id] = true;
+            }
+        }
+        $this->evictCollectionRegions = $regions;
     }
 
     /**

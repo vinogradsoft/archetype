@@ -43,7 +43,7 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
-          extensions: curl, dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql, opcache, posix, redis
+          extensions: dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql, opcache, posix, redis
 
       - name: Validate composer config
         run: composer validate --strict --no-check-lock
@@ -83,9 +83,6 @@ jobs:
       - name: Verify generated mappers and SQL counts
         run: composer test -- --testsuite sql-contract --fail-on-skipped
 
-      - name: Check the installed distribution
-        run: bash tests/Package/verify.sh
-
       - name: Diagnostics (strict XML smoke)
         run: php bin/archetype diagnostics --in tests/fixtures/xml/e2e --strict --json
 
@@ -100,6 +97,27 @@ jobs:
       - name: Check Composer dependencies
         if: matrix.php == '8.4'
         run: composer audit --no-interaction --format=plain
+
+  distribution:
+    name: Distribution without cURL (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5', '8.6']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+          extensions: dom, pdo, pdo_sqlite, tokenizer, :curl
+      - name: Install and run the archive in a clean application
+        run: |
+          php -r 'if (extension_loaded("curl")) throw new RuntimeException("Expected PHP without ext-curl.");'
+          bash tests/Package/verify.sh
 
   mutations:
     name: Mutation tests (PHP 8.4)
@@ -118,7 +136,7 @@ jobs:
           coverage: pcov
           ini-values: memory_limit=512M
           tools: composer:v2
-          extensions: curl, dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql
+          extensions: dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
@@ -181,7 +199,7 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
-          extensions: curl, dom, pdo, pdo_pgsql, pdo_mysql, opcache
+          extensions: dom, pdo, pdo_pgsql, pdo_mysql, opcache
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress

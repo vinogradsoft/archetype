@@ -32,11 +32,11 @@ final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postId' => 1]);
+        $oldKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 1]);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(['postId' => 2]);
-        $otherKey = self::collectionKey(['postId' => 99]);
+        $newKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 2]);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 99]);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
@@ -65,11 +65,11 @@ final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
         $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
 
         $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postId' => 1]);
+        $oldKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 1]);
         self::assertArrayHasKey($oldKey, $collectionRegion->items());
 
-        $newKey = self::collectionKey(['postId' => 2]);
-        $otherKey = self::collectionKey(['postId' => 99]);
+        $newKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 2]);
+        $otherKey = CollectionCacheFixture::key(self::RELATION_ID, ['postId' => 99]);
         $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
         $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
 
@@ -98,11 +98,6 @@ final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
             \Archetype\Codegen\Post\ExampleDynamicLookupAliasCache\ExampleDynamicLookupAliasCacheRegistry::create(...),
             $client, $collectionRegion,
         );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
     }
 }
 

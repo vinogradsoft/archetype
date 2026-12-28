@@ -14,7 +14,7 @@
       ownership="owned"
       deleteBatch="deleteProjectsBatch"
       deleteBatchParam="items"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="users.projects.delete.batch"
     />
   </resultMap>

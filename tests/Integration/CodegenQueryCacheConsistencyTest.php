@@ -385,6 +385,56 @@ XML;
         self::assertSame(1, $this->log->summary()['hits']);
     }
 
+    public static function readsDuringAutocommit(): iterable
+    {
+        yield 'normal' => ['currentName'];
+        yield 'get' => ['readName'];
+        yield 'put' => ['putName'];
+        yield 'refresh' => ['freshName'];
+    }
+
+    /**
+     * @group security
+     * @dataProvider readsDuringAutocommit
+     */
+    public function testAutocommitLoggerReadsTheUpdatedRowWithoutFillingTheCache(string $method): void
+    {
+        $store = new ArrayCacheStore();
+        $config = new RegionsConfiguration();
+        $this->cache = new ArrayL2CacheFactory($config, 'app', $store);
+        $writer = $this->mapper();
+        $reader = QueryCacheRegistry::create(
+            $this->clients, new SessionContext(), new ArrayL2CacheFactory($config, 'app', $store), $this->log,
+        );
+        $sql = $seen = [];
+        $record = static function (string $kind) use (&$sql): void {
+            $sql[] = $kind;
+        };
+        $this->db->setLogger(function (string $kind) use ($record, $reader, $method, &$seen): void {
+            $record($kind);
+            if ($kind === 'update') {
+                // The client suppresses recursive calls to the same logger.
+                $this->db->setLogger($record);
+                $seen = [$reader->$method(1), $this->log->regionSummary('names')];
+            }
+        });
+        self::assertSame('original', $reader->currentName(1));
+        self::assertSame('original', $writer->currentName(1));
+        self::assertSame(['select'], $sql);
+        $before = $this->log->regionSummary('names');
+
+        self::assertSame(1, $writer->rename('changed'));
+        self::assertSame(['changed', $before], $seen);
+        self::assertSame(['select', 'update', 'select'], $sql);
+        self::assertSame(1, $this->log->regionSummary('names')['regionEvictions']);
+
+        self::assertSame('changed', $this->mapper()->currentName(1));
+        self::assertSame('changed', $reader->currentName(1));
+        self::assertSame(['select', 'update', 'select', 'select'], $sql);
+        self::assertSame(2, $this->log->regionSummary('names')['puts']);
+        self::assertSame(2, $this->log->regionSummary('names')['hits']);
+    }
+
     public function testQueryLoggingFailureCannotPreventInvalidationAfterAutocommit(): void
     {
         $mapper = $this->mapper();
@@ -418,6 +468,27 @@ XML;
             self::assertSame('Lost reply', $error->getMessage());
         }
         self::assertSame('committed', $reader->currentName(1));
+    }
+
+    /** @group security */
+    public function testUnconfirmedRollbackDiscardsTheOldRevisionAndAllowsNewHits(): void
+    {
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->exec("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)");
+        $pdo->exec("INSERT INTO people VALUES (1, 'original')");
+        $this->db = new PdoClient(new SqliteAccess([]), pdoFactory: static fn() => $pdo);
+        $reader = $this->mapper();
+        self::assertSame('original', $reader->currentName(1));
+        $tx = $this->db->getTransactionManager();
+        self::assertTrue($tx->beginTransaction());
+        self::assertSame(1, $this->mapper()->rename('committed'));
+        // Simulate a commit outside the executor. Neither completion hook runs.
+        self::assertTrue($pdo->commit());
+        self::assertFalse($tx->rollBack());
+        self::assertSame('committed', $reader->currentName(1));
+        self::assertSame('committed', $this->mapper()->currentName(1));
+        self::assertSame(2, $this->log->summary()['puts']);
+        self::assertSame(1, $this->log->summary()['hits']);
     }
 
     public function testFailingRegionLoggerDoesNotInterruptOtherInvalidations(): void

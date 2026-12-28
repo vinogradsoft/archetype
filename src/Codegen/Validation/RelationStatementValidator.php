@@ -3,8 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
+use Archetype\Codegen\Analysis\CollectionKeyComparison;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Analysis\RelationQuery;
+use Archetype\Codegen\Analysis\SqlTemplate;
+use Archetype\Sql\SqlBoundSelect;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -27,6 +31,12 @@ final class RelationStatementValidator
                     $this->validateCachedCollection($query);
                 }
                 $this->validateQuery($linked, $query);
+                if ($query->relation->exactInteger && !CollectionKeyComparison::supports($query)) {
+                    throw new MappingException(
+                        "Collection '{$query->property}' cannot prove exactInteger for '{$query->source->id}'. "
+                        . 'Use direct integer equalities and matching IN or return a batchPositionColumn.'
+                    );
+                }
             } catch (MappingException $error) {
                 throw $error->inDefinition('resultMap', $query->parent->getId(), property: $query->property);
             }
@@ -160,12 +170,77 @@ final class RelationStatementValidator
             throw new MappingException("Relation batch select '{$id}' requires a resultMap to map the key column");
         }
         $mapId = $target->getId();
+        if ($relation->getKind() === RelationMapIr::KIND_COLLECTION) {
+            $single = $query->select;
+            if ($single->resultMapId !== $mapId || $single->client !== $batch->client) {
+                throw new MappingException("Collection '{$query->property}' and batch select '{$id}' must use the same resultMap and client");
+            }
+            if ($single->profile !== $batch->profile || $single->tenantColumn !== $batch->tenantColumn
+                || $single->select->softDeleteColumn !== $batch->select->softDeleteColumn
+                || $single->select->globalFilters !== $batch->select->globalFilters) {
+                throw new MappingException("Collection '{$query->property}' and batch select '{$id}' must use the same visibility");
+            }
+            if ($single !== $batch && !in_array($single->getReturnType() ?? 'mixed', ['mixed', 'array', 'iterable'], true)) {
+                throw new MappingException("Collection select '{$single->id}' must return array/iterable");
+            }
+            $position = $relation->batchPositionColumn;
+            if ($position !== null) {
+                $names = $this->batchColumns($linked, $target, '', []);
+                foreach ([...$names, ...array_values($columns)] as $column) {
+                    if (strcasecmp($column, $position) === 0) {
+                        throw new MappingException("batchPositionColumn '{$position}' in '{$id}' conflicts with column '{$column}'");
+                    }
+                }
+                $sql = $batch->sqlNodes === null ? $batch->sql : SqlTemplate::forValidation($batch->sqlNodes);
+                $projection = SqlBoundSelect::parse($sql, allowOtherFilters: true)?->columns;
+                if ($projection !== null && !isset($projection[$position])) {
+                    throw new MappingException("Batch select '{$id}' must project batchPositionColumn '{$position}'");
+                }
+                return;
+            }
+            if (!$relation->exactInteger) {
+                $name = RelationQuery::key($query->parent, $relation);
+                throw new MappingException(
+                    "Collection '{$name}' batch select '{$id}' must return a batchPositionColumn or declare "
+                    . 'keyComparison="exactInteger" for direct integer IN. Otherwise use a single-owner select.'
+                );
+            }
+        }
         $available = $linked->resultColumns[$mapId]->properties;
         foreach ($columns as $column) {
             if (!isset($available[$column])) {
                 throw new MappingException("Relation batch select '{$id}' requires column '{$column}' in resultMap '{$mapId}'");
             }
         }
+    }
+
+    /**
+     * Include all prefixed columns consumed by joined children, even when the
+     * batch itself has no cache. A secondary select starts its own result set.
+     * @param array<string,true> $path
+     * @return list<string>
+     */
+    private function batchColumns(LinkedMapping $linked, ResultMapIr $map, string $prefix, array $path): array
+    {
+        $id = $map->getId();
+        if (isset($path[$id])) {
+            return [];
+        }
+        $path[$id] = true;
+        $cases = $linked->discriminators[$id] ?? null;
+        $names = array_map(static fn(string $column): string => $prefix . $column,
+            MapColumns::rowNames($map, $cases, $linked->resultColumns, $linked->queries));
+        foreach ($cases?->maps() ?? [$map] as $case) {
+            foreach ([...$case->getAssociations(), ...$case->getCollections()] as $child) {
+                $joined = $child->getJoinedResultMapId();
+                if ($joined !== null && isset($linked->resultColumns[$joined])) {
+                    array_push($names, ...$this->batchColumns(
+                        $linked, $linked->resultColumns[$joined]->map, $prefix . $child->getColumnPrefix(), $path,
+                    ));
+                }
+            }
+        }
+        return $names;
     }
 
     private function validateRelationBatchStatements(LinkedMapping $linked): void

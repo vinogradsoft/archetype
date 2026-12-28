@@ -31,7 +31,9 @@ final class MapperGenerator
         MappedStateRenderer $access,
     ) {
         $this->identityMapRenderer = new IdentityMapRenderer($this->context, $access);
-        $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
+        $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer(
+            $context->mapping->cache->evictCollectionRegions,
+        );
         $this->methodRenderer = new MapperMethodRenderer(
             $this->context, $access,
             $l2CacheSyncRenderer, $this->identityMapRenderer,

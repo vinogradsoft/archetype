@@ -32,7 +32,8 @@ class CollectionCacheRenderer
     {
         return <<<PHP
     /** @var array<string, array{
-     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, targetSource?:string
+     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], paramTypes:array<string,string>,
+     *   targetType?:string, targetSource?:string
      * }>
      */
     private const L2_COLLECTION_CACHE_CONFIG = {$configLiteral};
@@ -207,14 +208,9 @@ PHP;
     /**
      * @param array<string, mixed> $params
      */
-    private function l2CollectionCacheKey(string $relationId, array $params): string
+    private function l2CollectionCacheKey(string $relationId, array $params): ?string
     {
-        foreach ($params as $name => $value) {
-            if (is_string($value) && (string)(int)$value === $value) {
-                $params[$name] = (int)$value;
-            }
-        }
-        return md5($relationId . "\0" . serialize($params));
+        return \Archetype\Cache\CollectionCacheKey::encode($relationId, $params, self::L2_COLLECTION_CACHE_CONFIG[$relationId]['paramTypes']);
     }
 
     private function l2CollectionCacheReadPersister(string $relationId): ?\Archetype\Cache\RegionPersister
@@ -228,13 +224,14 @@ PHP;
     }
 
     /**
-     * @return array<array<string, mixed>>|null
+     * Only a miss can be filled. A transaction can end during hydration or assignment.
+     * @return array<array<string, mixed>>|null|false Rows, a cache miss, or a bypass.
      */
-    private function l2CollectionCacheLoadRows(string $relationId, string $key): ?array
+    private function l2CollectionCacheLoadRows(string $relationId, string $key): array|null|false
     {
         $persister = $this->l2CollectionCacheReadPersister($relationId);
         if ($persister === null) {
-            return null;
+            return false;
         }
 
 PHP);

@@ -1,6 +1,6 @@
 # Archetype documentation
 
-[Project overview](../../README.md) · [Русский](../ru/index.md)
+[Project overview](../../README.md) · [Roadmap](../../ROADMAP.md) · [Русский](../ru/index.md)
 
 > [!WARNING]
 > Archetype is still in development. Try it with disposable data. APIs, mappings and generated code can change before the first stable release.

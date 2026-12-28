@@ -13,7 +13,7 @@
       ownership="owned"
       orphanRemoval="true"
       orphanRemovalByOwner="deleteProjectsByUserId"
-      cacheUsage="read_only"
+      keyComparison="exactInteger" cacheUsage="read_only"
       cacheRegion="users.projects"
     />
   </resultMap>

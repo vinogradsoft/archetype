@@ -13,7 +13,7 @@
     <collection property="projects" resultMap="Project" select="projects" column="{userId=user_id}"
                 ownership="owned" orphanRemoval="true" orphanRemovalByOwner="deleteProjectsByUser"
                 updateBatch="moveProjects" updateBatchParam="items" batchChunk="3"
-                cacheUsage="read_write" cacheRegion="projects.lists"/>
+                keyComparison="exactInteger" cacheUsage="read_write" cacheRegion="projects.lists"/>
   </resultMap>
 
   <select id="users" resultMap="User">

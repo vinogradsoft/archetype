@@ -97,8 +97,8 @@ final class DiagnosticsCommandRuntimeOutputTest extends TestCase
                     'level' => 0,
                     'supportsTransactions' => true,
                 ],
-                'http' => [
-                    'name' => 'http',
+                'reports' => [
+                    'name' => 'reports',
                     'level' => 0,
                     'supportsTransactions' => false,
                 ],
@@ -121,7 +121,7 @@ final class DiagnosticsCommandRuntimeOutputTest extends TestCase
         self::assertStringContainsString('legacy: status=unknown, mode=auto, strict=false, driver=mysql, detail=probe failed', $text);
         self::assertStringContainsString('Transaction executor:', $text);
         self::assertStringContainsString('default: name=default, tx=on, level=0', $text);
-        self::assertStringContainsString('http: name=http, tx=off, level=0', $text);
+        self::assertStringContainsString('reports: name=reports, tx=off, level=0', $text);
         self::assertStringContainsString('legacy: name=legacy, tx=unknown, level=1', $text);
     }
 }

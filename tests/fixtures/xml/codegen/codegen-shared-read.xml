@@ -16,7 +16,7 @@
     <association property="left" resultMap="Arm" columnPrefix="l_"/>
     <association property="right" resultMap="Arm" columnPrefix="r_"/>
     <association property="later" select="member" column="other_id" lazy="true"/>
-    <collection property="tags" select="tags" batch="true" batchChunk="2"
+    <collection property="tags" select="tags" batch="true" keyComparison="exactInteger" batchChunk="2"
                 column="owner_id" cacheUsage="read_only" backref="owner"/>
   </resultMap>
   <select id="pairs" resultMap="Pair">

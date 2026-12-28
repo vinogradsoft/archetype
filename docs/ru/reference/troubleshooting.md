@@ -46,7 +46,8 @@
 | --- | --- |
 | `Connection refused` или тайм-аут | Убедитесь, что сервер и порт доступны из процесса, который запускает PHP. В контейнере `localhost` указывает на сам контейнер. Затем сверьте [параметры клиента](configuration.md). |
 | В результате нет нужной колонки | Сравните фактические имена в строке с `column`. У связей учтите `columnPrefix` и псевдонимы в `SELECT`. |
-| `Database client does not support feature` | Сверьте операцию с [возможностями клиента](limitations.md). Например, у HTTP-клиента нет блокировок строк. |
+| `Client provider 'http' is not registered.` | Встроенный провайдер удалён. [Зарегистрируйте собственный клиент](configuration.md#переход-со-встроенного-sql-шлюза) под прежним именем. |
+| `Database client does not support feature` | Сверьте операцию с [возможностями клиента](limitations.md). Например, SQLite не поддерживает блокировки строк. |
 | `Transaction executor` … `does not support transactions` | Для операции, требующей атомарности, нужен клиент с транзакциями. Проверьте, к какому клиенту привязан запрос. |
 | `Pessimistic lock requires an active transaction` | Откройте транзакцию [на том же клиенте](pessimistic-locking.md), который выполнит чтение. |
 | `Cannot refresh a locked` … `with unsaved changes or a missing snapshot` | Решите, что делать с несохранёнными изменениями. Если нужен отдельный результат для сравнения, рассмотрите плоскую карту с `noIdentity="true"`. |

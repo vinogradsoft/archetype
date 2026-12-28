@@ -53,6 +53,8 @@ final class RelationMapIr
         private readonly ?string $cacheUsage = null,
         private readonly ?string $cacheRegion = null,
         private readonly ?int $maxDepth = null,
+        public readonly ?string $batchPositionColumn = null,
+        public readonly bool $exactInteger = false,
     ) {}
 
     public function getKind(): string
